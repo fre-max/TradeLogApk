@@ -1,6 +1,10 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
-import type { TradeBotSimule, RapportPerformance } from '@/types/bot';
+import type {
+  TradeBotSimule,
+  RapportPerformance,
+  StatistiquesOrderBlocksFractal,
+} from '@/types/bot';
 
 /**
  * ──────────────────────────────────────────────────────────────────────────────
@@ -31,6 +35,7 @@ export interface SessionBacktestBot {
   tradesBreakeven: number;
   trades: TradeBotSimule[];
   courbeEquity: Array<{ date: string; capital: number }>;
+  analyticsOrderBlocks?: StatistiquesOrderBlocksFractal;
 }
 
 interface BotJournalState {
@@ -99,6 +104,7 @@ export const useBotJournalStore = create<BotJournalState>()(
           tradesBreakeven: rapport.tradesBreakeven,
           trades: rapport.trades,
           courbeEquity: rapport.courbeEquity,
+          analyticsOrderBlocks: rapport.analyticsOrderBlocks,
         };
 
         set((state) => ({

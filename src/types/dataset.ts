@@ -13,6 +13,24 @@ export interface BoundingBoxYOLO {
   hauteur: number;       // Hauteur de la boîte relative à la hauteur de l'image (0..1)
 }
 
+/**
+ * Représente une bougie OHLCV compacte pour l'export JSONL universel
+ * partagé entre MetaTrader 5 et TradeLog.
+ */
+export interface BougieOHLCCompacte {
+  t: number; // Timestamp UNIX en secondes
+  o: number;
+  h: number;
+  l: number;
+  c: number;
+  v: number;
+}
+
+/**
+ * Classe cible normalisée pour l'entraînement IA (MiniROCKET / LightGBM / Vision).
+ */
+export type ClasseSetupIA = 'buy_setup' | 'sell_setup' | 'no_setup';
+
 // Représente un échantillon complet collecté pour le dataset
 export interface EchantillonIA {
   id: string;                      // Identifiant unique (UUID)
@@ -21,10 +39,12 @@ export interface EchantillonIA {
   timeframe: string;               // Ex: 'M5', 'M15', 'H1'
   typeEchantillon: 'positif' | 'negatif'; // 'positif' = setup valide, 'negatif' = faux signal / pas de setup
   direction: 'long' | 'short' | 'neutre';
+  classeIA?: ClasseSetupIA;        // Classe explicite 'buy_setup' | 'sell_setup' | 'no_setup'
   
   // Paramètres de standardisation
   nbBougies: number;               // Nombre exact de bougies visibles dans le cadre (ex: 80)
   dateBougieDeclencheur: string | number; // Date/timestamp de la bougie de déclenchement (dernière bougie visible)
+  bougiesOHLC?: BougieOHLCCompacte[]; // Fenêtre chronologique exacte des bougies brutes (0 bougie future)
   
   // Données de trading associées
   prixEntree?: number;

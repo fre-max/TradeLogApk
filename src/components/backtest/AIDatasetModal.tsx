@@ -5,6 +5,8 @@ import {
   supprimerEchantillon,
   effacerToutLeDataset,
   exporterDatasetEnZip,
+  exporterDatasetJSONL,
+  resoudreClasseEchantillon,
   telechargerBlobDansNavigateur,
   formaterLigneYOLO,
 } from '@/lib/datasetStorage';
@@ -63,6 +65,9 @@ export const AIDatasetModal: React.FC<AIDatasetModalProps> = ({
   // Calcul des statistiques
   const nbPositifs = echantillons.filter((e) => e.typeEchantillon === 'positif').length;
   const nbNegatifs = echantillons.filter((e) => e.typeEchantillon === 'negatif').length;
+  const nbBuy = echantillons.filter((e) => resoudreClasseEchantillon(e) === 'buy_setup').length;
+  const nbSell = echantillons.filter((e) => resoudreClasseEchantillon(e) === 'sell_setup').length;
+  const nbAvecOHLC = echantillons.filter((e) => e.bougiesOHLC && e.bougiesOHLC.length > 0).length;
 
   // Filtrage selon l'onglet sélectionné
   const echantillonsFiltres = echantillons.filter((e) => {
@@ -115,6 +120,22 @@ export const AIDatasetModal: React.FC<AIDatasetModalProps> = ({
     }
   };
 
+  // Action : Exporter au format universel OHLC (.JSONL) identique à MT5
+  const handleTelechargerJSONL = async () => {
+    if (nbAvecOHLC === 0) return;
+    setExportEnCours(true);
+    try {
+      console.log('🚀 [AIDatasetModal] Export JSONL OHLC...');
+      const res = await exporterDatasetJSONL(echantillons);
+      console.log('✅ [AIDatasetModal] Export JSONL terminé :', res.message);
+    } catch (err) {
+      console.error('❌ [AIDatasetModal] Échec de l\'export JSONL :', err);
+      alert('Une erreur est survenue lors de l\'export JSONL.');
+    } finally {
+      setExportEnCours(false);
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/75 backdrop-blur-sm p-0 sm:p-4 animate-in fade-in duration-200">
       <div className="bg-[#1e222d] border-0 sm:border border-[#2a2e39] text-[#d1d4dc] w-full sm:max-w-5xl h-[100dvh] sm:h-auto sm:max-h-[92vh] rounded-none sm:rounded-xl shadow-2xl flex flex-col overflow-hidden">
@@ -147,6 +168,16 @@ export const AIDatasetModal: React.FC<AIDatasetModalProps> = ({
                   title="Effacer toutes les captures"
                 >
                   Vider
+                </button>
+                <button
+                  onClick={handleTelechargerJSONL}
+                  disabled={exportEnCours || nbAvecOHLC === 0}
+                  className="px-2.5 sm:px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-500 rounded-lg shadow-md flex items-center gap-1.5 transition-all disabled:opacity-40 active:scale-95 whitespace-nowrap"
+                  title="Exporter les fenêtres de bougies OHLC au format universel .JSONL (compatible avec MT5)"
+                >
+                  <span>🧠</span>
+                  <span>OHLC (.JSONL)</span>
+                  <span className="text-[10px] px-1 rounded bg-black/25 font-mono">{nbAvecOHLC}</span>
                 </button>
                 <button
                   onClick={handleTelechargerZip}
@@ -198,7 +229,7 @@ export const AIDatasetModal: React.FC<AIDatasetModalProps> = ({
                   : 'text-[#787b86] hover:text-[#d1d4dc]'
               }`}
             >
-              Positifs ({nbPositifs})
+              Setups ({nbPositifs} · {nbBuy}B/{nbSell}S)
             </button>
             <button
               onClick={() => setFiltreType('negatif')}
@@ -208,7 +239,7 @@ export const AIDatasetModal: React.FC<AIDatasetModalProps> = ({
                   : 'text-[#787b86] hover:text-[#d1d4dc]'
               }`}
             >
-              Négatifs ({nbNegatifs})
+              Faux ({nbNegatifs})
             </button>
           </div>
 
@@ -261,42 +292,59 @@ export const AIDatasetModal: React.FC<AIDatasetModalProps> = ({
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              {echantillonsFiltres.map((item, idx) => {
+              {echantillonsFiltres.map((item) => {
                 const imageAffichee =
                   vueMode === 'clean' ? item.imageCleanBase64 : item.imageAnnotatedBase64;
                 const estPositif = item.typeEchantillon === 'positif';
+                const classeNorm = resoudreClasseEchantillon(item);
+                const nbOHLC = item.bougiesOHLC?.length ?? 0;
 
                 return (
                   <div
                     key={item.id}
                     className="bg-[#181b24] border border-[#2a2e39] rounded-xl overflow-hidden shadow-lg flex flex-col hover:border-[#3b4150] transition-colors"
                   >
-                    {/* Zone de prévisualisation de l'image */}
-                    <div className="relative aspect-[4/3] bg-black/40 overflow-hidden group">
-                      <img
-                        src={imageAffichee}
-                        alt={`Échantillon ${item.paire}`}
-                        className="w-full h-full object-contain"
-                      />
+                    {/* Zone de prévisualisation de l'image (ou aperçu OHLC si capture sans image) */}
+                    <div className="relative aspect-[4/3] bg-black/40 overflow-hidden group flex items-center justify-center">
+                      {imageAffichee ? (
+                        <img
+                          src={imageAffichee}
+                          alt={`Échantillon ${item.paire}`}
+                          className="w-full h-full object-contain"
+                        />
+                      ) : (
+                        <div className="p-4 text-center text-xs text-[#787b86] flex flex-col items-center gap-1.5">
+                          <span className="text-2xl">📊</span>
+                          <span className="font-semibold text-indigo-300">
+                            {nbOHLC} bougies OHLC enregistrées
+                          </span>
+                          <span className="text-[10px]">Prêt pour export .JSONL</span>
+                        </div>
+                      )}
 
-                      {/* Badge Type (Positif / Négatif) */}
-                      <div className="absolute top-2 left-2 flex items-center gap-1.5">
-                        {estPositif ? (
-                          <span className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider ${
-                            item.direction === 'long'
-                              ? 'bg-emerald-500/90 text-white shadow-sm'
-                              : 'bg-rose-500/90 text-white shadow-sm'
-                          }`}>
-                            {item.direction === 'long' ? '▲ LONG' : '▼ SHORT'}
+                      {/* Badge Type (BUY / SELL / FAUX) */}
+                      <div className="absolute top-2 left-2 flex items-center gap-1.5 flex-wrap">
+                        {classeNorm === 'buy_setup' ? (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-emerald-500/90 text-white shadow-sm">
+                            ▲ BUY
+                          </span>
+                        ) : classeNorm === 'sell_setup' ? (
+                          <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-rose-500/90 text-white shadow-sm">
+                            ▼ SELL
                           </span>
                         ) : (
                           <span className="px-2 py-0.5 rounded text-[10px] font-bold uppercase tracking-wider bg-slate-700/90 text-slate-200">
-                            🚫 NÉGATIF
+                            ⚪ FAUX
                           </span>
                         )}
                         <span className="px-1.5 py-0.5 rounded text-[10px] bg-black/60 text-slate-300 font-mono">
                           {item.nbBougies}b
                         </span>
+                        {nbOHLC > 0 && (
+                          <span className="px-1.5 py-0.5 rounded text-[10px] bg-indigo-600/80 text-white font-mono">
+                            📊 OHLC
+                          </span>
+                        )}
                       </div>
 
                       {/* Bouton de suppression au survol */}

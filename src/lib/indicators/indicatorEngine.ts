@@ -30,6 +30,9 @@ import { calculerShvedBrokenSRMTF } from './shvedBrokenSRMTF';
 import { calculerSweepNiveauShvedLePlusFort } from './sweepNiveauShvedLePlusFort';
 import { calculerSandboxDojiShvedPlage } from './favoris/sandboxDojiShvedPlage';
 import { calculerOrchestrateurSMC } from './favoris/orchestrateurSMC';
+import { calculerOrchestrateurAimantTP } from './favoris/orchestrateurAimantTP';
+import { calculerLiquidationReintegrationLTF } from './favoris/liquidationReintegrationLTF';
+import { calculerOrderBlocksProtegesVagues } from './favoris/orderBlocksProtegesVagues';
 import { calculerUnmitigatedVolumeProfile } from './unmitigatedVolumeProfile';
 import { calculerWyckoffPointAndFigure } from './wyckoffPointFigure';
 import { calculerZigZag } from './zigzag';
@@ -38,7 +41,7 @@ import { calculerZigZag } from './zigzag';
 const CLE_STORAGE_INDICATEURS = 'tradelog_indicator_scripts_v2';
 const CLE_STORAGE_VERSION_INDICATEURS = 'tradelog_indicators_catalogue_version';
 const CLE_STORAGE_INDICATEURS_SUPPRIMES = 'tradelog_indicators_deleted_ids';
-const VERSION_CATALOGUE_INDICATEURS = '3.34.0';
+const VERSION_CATALOGUE_INDICATEURS = '3.41.0';
 
 /**
  * 5 indicateurs officiels et modulaires pré-installés par défaut.
@@ -5196,6 +5199,7 @@ return {
       afficherOrderBlocksProteges: true,
       activerCalqueFractalHTF: true,
       timeframeMaitreFractal: '4h',
+      plageRechercheHTF: 'PLAGE_RANGE_DOJI',
       dureeSegmentsCibles: 3,
       activerZigZagDynamique: true,
       zigzagDepthMin: 1,
@@ -5756,6 +5760,19 @@ return {
         ],
         groupe: 'Mode Cockpit Fractal HTF ➔ LTF (Backtest Manuel)',
       },
+      {
+        cle: 'plageRechercheHTF',
+        label: '📏 Plage de Prix de Recherche HTF',
+        description: 'Délimite la zone de prix du setup HTF dans laquelle on recherche les Order Blocks et confirmations LTF (entre SL HTF et Clôture B2 du Doji index 0, ou toute la plage)',
+        type: 'select',
+        valeurParDefaut: 'PLAGE_RANGE_DOJI',
+        options: [
+          { label: 'SL ➔ Clôture Bougie 2 (Doji index 0)', value: 'SL_VERS_CLOTURE_B2' },
+          { label: 'Plage Range Doji (SL ➔ Clôture B2 ± Amplitude)', value: 'PLAGE_RANGE_DOJI' },
+          { label: 'Toute la Plage (SL HTF ➔ Grand TP HTF)', value: 'SL_VERS_TP_HTF' },
+        ],
+        groupe: 'Mode Cockpit Fractal HTF ➔ LTF (Backtest Manuel)',
+      },
     ],
     creeLe: '2026-10-18T00:00:00.000Z',
     misAJourLe: '2026-10-18T00:00:00.000Z',
@@ -5774,6 +5791,773 @@ return {
       donnees: res,
       primitives: res.primitives,
       typeSpecial: 'orchestrateur-smc'
+    };
+  }
+};`
+  },
+  {
+    id: 'script-orchestrateur-aimant-tp',
+    nom: '🧲 Orchestrateur SMC v2 — Aimant TP & Autoroute',
+    description:
+      'Nouvelle version à priorité inversée : cherche d\'abord un Support/Résistance Shved intact (Aimant TP), valide l\'autoroute UOP avec tolérance adaptative aux nids-de-poule selon la liquidité du S/R cible, puis confirme avec le Doji existant et le range de 3 bougies.',
+    auteur: 'TradeLog Strategie',
+    version: '1.0.0',
+    type: 'overlay',
+    actif: false,
+    visibleSurGraphique: false,
+    collecteActive: true,
+    parametres: {
+      timeframeSource: 'M15',
+      maxLookbackBars: 1000,
+      scoreMinLiquiditeAimant: 25,
+      minRatioRR: 1.0,
+      distanceMinTPATR: 0.5,
+      zigzagDepth: 4,
+      nbVaguesSuperposees: 10,
+      typeChevauchementUOP: 'CORPS_ET_MECHES',
+      poidsCorpsUOP: 1.0,
+      poidsMecheUOP: 1.0,
+      seuilTauxPalierAutoroute: 1.5,
+      tauxMinMoyenBase: 1.5,
+      baseMaxTrouTotalPourcent: 15,
+      bonusMaxTrouTotalPourcent: 35,
+      baseMaxTrouContiguPourcent: 10,
+      bonusMaxTrouContiguPourcent: 25,
+      attenuationSeuilMoyenMax: 0.35,
+      modeScoreZoneAvantNidDePoule: 'INTENSITE',
+      nbBougiesConfirmation: 3,
+      bornerRangeConfirmation: false,
+      multiplicateurAmplitudeBorneRange: 1.5,
+      afficherSetupsAnnules: false,
+      masquerSetupsTermines: true,
+      modeVisuel: 'EPURE',
+      afficherAimantsActifs: true,
+      afficherNidsDePoule: true,
+      couleurNidDePouleMaxOverlap: '#06B6D4',
+      afficherSegmentSR: true,
+      afficherSegmentSL: true,
+      afficherSegmentTP: true,
+      afficherPointDoji: true,
+      dureeSegmentsCibles: 3,
+      bullColor: '#00E676',
+      bearColor: '#F23645',
+    },
+    definitionsVariables: [
+      {
+        cle: 'timeframeSource',
+        label: 'Timeframe Shved (Aimant S/R)',
+        description: 'Unité de temps des niveaux Shved utilisés comme aimants TP (ex: M15, H1, ACTUEL)',
+        type: 'select',
+        valeurParDefaut: 'M15',
+        options: [
+          { label: 'Même que le graphique (ACTUEL)', value: 'ACTUEL' },
+          { label: 'M15', value: 'M15' },
+          { label: 'M30', value: 'M30' },
+          { label: 'H1', value: 'H1' },
+          { label: 'H4', value: 'H4' },
+        ],
+        groupe: 'Priorité 1 — Aimant Liquidité S/R (TP)',
+      },
+      {
+        cle: 'scoreMinLiquiditeAimant',
+        label: 'Score Min Liquidité S/R (/100)',
+        description: 'Liquidité minimale requise pour qu\'un Support/Résistance intact soit retenu comme aimant TP',
+        type: 'number',
+        valeurParDefaut: 25,
+        min: 0,
+        max: 95,
+        step: 5,
+        groupe: 'Priorité 1 — Aimant Liquidité S/R (TP)',
+      },
+      {
+        cle: 'minRatioRR',
+        label: 'Ratio R:R Minimum',
+        description: 'Ratio Risque/Récompense minimum entre le SL du Doji et l\'aimant TP S/R',
+        type: 'number',
+        valeurParDefaut: 1.0,
+        min: 0.3,
+        max: 5.0,
+        step: 0.1,
+        groupe: 'Priorité 1 — Aimant Liquidité S/R (TP)',
+      },
+      {
+        cle: 'seuilTauxPalierAutoroute',
+        label: 'Seuil Palier Nid-de-Poule',
+        description: 'Un palier UOP sous ce taux de chevauchement est compté comme un nid-de-poule sur la route',
+        type: 'number',
+        valeurParDefaut: 1.5,
+        min: 0.5,
+        max: 5.0,
+        step: 0.25,
+        groupe: 'Priorité 2 — Autoroute & Tolérance Nids-de-Poule',
+      },
+      {
+        cle: 'tauxMinMoyenBase',
+        label: 'Chevauchement Moyen de Base',
+        description: 'Taux moyen minimum requis sur le trajet quand la liquidité du S/R vaut 0',
+        type: 'number',
+        valeurParDefaut: 1.5,
+        min: 0.5,
+        max: 5.0,
+        step: 0.25,
+        groupe: 'Priorité 2 — Autoroute & Tolérance Nids-de-Poule',
+      },
+      {
+        cle: 'baseMaxTrouTotalPourcent',
+        label: 'Tolérance Base Trous Totaux (%)',
+        description: '% maximal du trajet en nids-de-poule pour un S/R faible (liquidité 0)',
+        type: 'number',
+        valeurParDefaut: 15,
+        min: 0,
+        max: 50,
+        step: 1,
+        groupe: 'Priorité 2 — Autoroute & Tolérance Nids-de-Poule',
+      },
+      {
+        cle: 'bonusMaxTrouTotalPourcent',
+        label: 'Bonus Liquidité Trous Totaux (%)',
+        description: '% supplémentaire de nids-de-poule toléré quand l\'aimant atteint 100/100 de liquidité',
+        type: 'number',
+        valeurParDefaut: 35,
+        min: 0,
+        max: 60,
+        step: 1,
+        groupe: 'Priorité 2 — Autoroute & Tolérance Nids-de-Poule',
+      },
+      {
+        cle: 'baseMaxTrouContiguPourcent',
+        label: 'Tolérance Base Plus Gros Trou (%)',
+        description: '% maximal d\'un seul nid-de-poule continu pour un S/R faible',
+        type: 'number',
+        valeurParDefaut: 10,
+        min: 0,
+        max: 40,
+        step: 1,
+        groupe: 'Priorité 2 — Autoroute & Tolérance Nids-de-Poule',
+      },
+      {
+        cle: 'bonusMaxTrouContiguPourcent',
+        label: 'Bonus Liquidité Plus Gros Trou (%)',
+        description: '% supplémentaire toléré sur un seul nid-de-poule pour un aimant majeur (100/100)',
+        type: 'number',
+        valeurParDefaut: 25,
+        min: 0,
+        max: 50,
+        step: 1,
+        groupe: 'Priorité 2 — Autoroute & Tolérance Nids-de-Poule',
+      },
+      {
+        cle: 'modeScoreZoneAvantNidDePoule',
+        label: 'Mesure Zone Juste Avant Nid-de-Poule',
+        description: 'Critère pour élire la plus forte zone de chevauchement située juste avant un nid-de-poule (sens Entrée ➔ TP) et colorer son rectangle',
+        type: 'select',
+        valeurParDefaut: 'INTENSITE',
+        options: [
+          { label: 'Intensité (Pic de chevauchement juste avant)', value: 'INTENSITE' },
+          { label: 'Masse totale (Cumul du bloc juste avant)', value: 'MASSE_TOTALE' },
+        ],
+        groupe: 'Priorité 2 — Autoroute & Tolérance Nids-de-Poule',
+      },
+      {
+        cle: 'nbBougiesConfirmation',
+        label: 'Bougies de Confirmation (Range)',
+        description: 'Nombre de bougies consécutives suivant le Doji devant respecter le SL (défaut: 3)',
+        type: 'number',
+        valeurParDefaut: 3,
+        min: 1,
+        max: 10,
+        step: 1,
+        groupe: 'Priorité 3 — Doji & Confirmation',
+      },
+      {
+        cle: 'bornerRangeConfirmation',
+        label: 'Borner aussi le Haut du Range',
+        description: 'Optionnel : annule si le prix part trop vite pendant les 3 bougies (défaut: désactivé pour rester souple)',
+        type: 'boolean',
+        valeurParDefaut: false,
+        groupe: 'Priorité 3 — Doji & Confirmation',
+      },
+      {
+        cle: 'afficherAimantsActifs',
+        label: 'Afficher Aimants TP en Direct',
+        description: 'Trace en pointillés l\'aimant Achat/Vente actif devant la dernière bougie',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Visuels Épurés',
+      },
+      {
+        cle: 'afficherNidsDePoule',
+        label: 'Afficher Zones Nids-de-Poule Tolérées',
+        description: 'Affiche de discrètes boîtes orange aux endroits où la route contient un trou toléré',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Visuels Épurés',
+      },
+      {
+        cle: 'couleurNidDePouleMaxOverlap',
+        label: 'Couleur Nid-de-Poule Max Chevauchement',
+        description: 'Couleur spéciale du rectangle pour le nid-de-poule précédé par la plus grosse zone de chevauchement',
+        type: 'select',
+        valeurParDefaut: '#06B6D4',
+        options: [
+          { label: 'Cyan Vif (Recommandé)', value: '#06B6D4' },
+          { label: 'Jaune Doré', value: '#FACC15' },
+          { label: 'Magenta Vif', value: '#EC4899' },
+          { label: 'Bleu Électrique', value: '#3B82F6' },
+        ],
+        groupe: 'Visuels Épurés',
+      },
+      {
+        cle: 'modeVisuel',
+        label: 'Mode d\'Affichage',
+        description: 'EPURE ou COMPLET avec badges textuels détaillés',
+        type: 'select',
+        valeurParDefaut: 'EPURE',
+        options: [
+          { label: 'Épuré Minimaliste', value: 'EPURE' },
+          { label: 'Complet & Détaillé', value: 'COMPLET' },
+        ],
+        groupe: 'Visuels Épurés',
+      },
+    ],
+    creeLe: '2026-12-03T00:00:00.000Z',
+    misAJourLe: '2026-12-03T00:00:00.000Z',
+    code: `return {
+  calculer: function(contexte) {
+    const { bougies, parametres, donneesM1, timeframe } = contexte;
+    if (!bougies || bougies.length < 30) return { donnees: {}, primitives: {} };
+
+    const res = calculerOrchestrateurAimantTP(bougies, {
+      ...parametres,
+      donneesM1: donneesM1,
+      chartTimeframe: timeframe
+    });
+
+    return {
+      donnees: res,
+      primitives: res.primitives,
+      typeSpecial: 'orchestrateur-aimant-tp'
+    };
+  }
+};`
+  },
+  {
+    id: 'script-liquidation-reintegration-ltf',
+    nom: '💧 Liquidation & Réintégration LTF (Calibré Mes Trades)',
+    description:
+      'Détecte la liquidation + réintégration par le mouvement pur du prix (mèche pure ou clôture hors S/R suivie de réintégration, sans pattern Doji), analysée en Lower Timeframe (ex: M15 pour graphique H4) et calibrée sur vos 249 trades.',
+    auteur: 'TradeLog Strategie',
+    version: '1.0.0',
+    type: 'overlay',
+    actif: false,
+    visibleSurGraphique: false,
+    collecteActive: true,
+    parametres: {
+      timeframeLTF: 'AUTO',
+      modeLiquidation: 'MECHE_OU_CLOTURE',
+      sensibilitePivotLTF: 5,
+      minRetestsSR: 1,
+      maxBougiesHorsSR: 6,
+      ageMaxSRBougiesLTF: 60,
+      profondeurMinSweepATR: 0.15,
+      profondeurMaxSweepATR: 2.5,
+      maxLookbackBougiesGraph: 300,
+      activerAchat: true,
+      activerVente: true,
+      modeVisuel: 'EPURE',
+      afficherLigneSR: true,
+      afficherPointExtremeSweep: true,
+      afficherBadgeSignal: true,
+      bullColor: '#00E676',
+      bearColor: '#F23645',
+    },
+    definitionsVariables: [
+      {
+        cle: 'timeframeLTF',
+        label: 'Timeframe LTF Analysé',
+        description: 'AUTO descend automatiquement (H4 ➔ M15, D1 ➔ H1, H1 ➔ M15) selon vos données M1, ou forcez un TF manuel',
+        type: 'select',
+        valeurParDefaut: 'AUTO',
+        options: [
+          { label: 'Automatique (Recommandé : H4 ➔ M15)', value: 'AUTO' },
+          { label: 'M5', value: 'M5' },
+          { label: 'M15', value: 'M15' },
+          { label: 'M30', value: 'M30' },
+          { label: 'H1', value: 'H1' },
+          { label: 'Timeframe du Graphique (ACTUEL)', value: 'ACTUEL' },
+        ],
+        groupe: 'Multi-Timeframe (LTF ➔ HTF)',
+      },
+      {
+        cle: 'modeLiquidation',
+        label: 'Type de Liquidation Accepté',
+        description: 'MECHE_OU_CLOTURE (calibré : 46% mèche pure / 54% clôture hors S/R observés sur vos trades)',
+        type: 'select',
+        valeurParDefaut: 'MECHE_OU_CLOTURE',
+        options: [
+          { label: 'Mèche ou Clôture + Réintégration (Recommandé)', value: 'MECHE_OU_CLOTURE' },
+          { label: 'Clôture hors S/R obligatoire', value: 'CLOTURE_OBLIGATOIRE' },
+          { label: 'Mèche pure seulement', value: 'MECHE_PURE_SEULEMENT' },
+        ],
+        groupe: 'Mécanique Prix Pure (Sans Doji)',
+      },
+      {
+        cle: 'sensibilitePivotLTF',
+        label: 'Sensibilité des Pivots S/R (LTF)',
+        description: 'Bougies à gauche/droite requises pour former un S/R (5 = compromis sélectif calibré)',
+        type: 'number',
+        valeurParDefaut: 5,
+        min: 2,
+        max: 12,
+        step: 1,
+        groupe: 'Mécanique Prix Pure (Sans Doji)',
+      },
+      {
+        cle: 'minRetestsSR',
+        label: 'Touches Préalables Minimum sur le S/R',
+        description: 'Exige un niveau déjà testé avant liquidation (1 = réduit nettement le bruit et monte le Lift WIN à ~1.89x)',
+        type: 'number',
+        valeurParDefaut: 1,
+        min: 0,
+        max: 5,
+        step: 1,
+        groupe: 'Filtres Calibrés (WIN vs LOSS)',
+      },
+      {
+        cle: 'maxBougiesHorsSR',
+        label: 'Durée Max hors S/R (Bougies LTF)',
+        description: 'Nombre max de bougies LTF passées hors niveau avant réintégration (6 = P90 sur vos trades M15)',
+        type: 'number',
+        valeurParDefaut: 6,
+        min: 1,
+        max: 20,
+        step: 1,
+        groupe: 'Filtres Calibrés (WIN vs LOSS)',
+      },
+      {
+        cle: 'ageMaxSRBougiesLTF',
+        label: 'Âge Max du S/R Liquidé (Bougies LTF)',
+        description: 'Privilégie les S/R LTF frais (les WIN ont une moyenne de 13.7 bougies en M15 contre 20 pour les LOSS)',
+        type: 'number',
+        valeurParDefaut: 60,
+        min: 10,
+        max: 300,
+        step: 5,
+        groupe: 'Filtres Calibrés (WIN vs LOSS)',
+      },
+      {
+        cle: 'profondeurMinSweepATR',
+        label: 'Profondeur Min du Sweep (ATR LTF)',
+        description: 'Dépassement minimum au-delà du niveau S/R en multiples d\'ATR LTF (défaut: 0.15)',
+        type: 'number',
+        valeurParDefaut: 0.15,
+        min: 0.02,
+        max: 1.5,
+        step: 0.05,
+        groupe: 'Filtres Calibrés (WIN vs LOSS)',
+      },
+      {
+        cle: 'profondeurMaxSweepATR',
+        label: 'Profondeur Max du Sweep (ATR LTF)',
+        description: 'Évite les vraies cassures violentes au-delà du niveau (défaut: 2.5 ATR)',
+        type: 'number',
+        valeurParDefaut: 2.5,
+        min: 0.5,
+        max: 6.0,
+        step: 0.25,
+        groupe: 'Filtres Calibrés (WIN vs LOSS)',
+      },
+      {
+        cle: 'activerAchat',
+        label: 'Signaux Achat (Purge Support)',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Directions & Visuels',
+      },
+      {
+        cle: 'activerVente',
+        label: 'Signaux Vente (Purge Résistance)',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Directions & Visuels',
+      },
+      {
+        cle: 'modeVisuel',
+        label: 'Mode d\'Affichage',
+        type: 'select',
+        valeurParDefaut: 'EPURE',
+        options: [
+          { label: 'Épuré Minimaliste', value: 'EPURE' },
+          { label: 'Complet & Détaillé', value: 'COMPLET' },
+        ],
+        groupe: 'Directions & Visuels',
+      },
+      {
+        cle: 'afficherLigneSR',
+        label: 'Tracer la Ligne S/R Purgée',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Directions & Visuels',
+      },
+    ],
+    creeLe: '2026-12-07T00:00:00.000Z',
+    misAJourLe: '2026-12-07T00:00:00.000Z',
+    code: `return {
+  calculer: function(contexte) {
+    const { bougies, parametres, donneesM1, timeframe } = contexte;
+    if (!bougies || bougies.length < 25) return { donnees: {}, primitives: {} };
+
+    const res = calculerLiquidationReintegrationLTF(bougies, {
+      ...parametres,
+      donneesM1: donneesM1,
+      chartTimeframe: timeframe
+    });
+
+    return {
+      donnees: res,
+      primitives: res.primitives,
+      typeSpecial: 'liquidation-reintegration-ltf'
+    };
+  }
+};`
+  },
+  {
+    id: 'script-order-blocks-proteges-vagues',
+    nom: '🛡️ Order Blocks Protégés par Vague (V1 vs V2)',
+    description:
+      'Détecte les Order Blocks par vague structurelle (défaut : Vague 2 + OB Extrême + Sweep), filtre les zones Premium (> 50 %) et applique le Plan de Guerre auto-adaptatif par UT (Maturation + Survie + Anti-enlisement + R:R ≥ 2, BE 65 %, SL -0.5R) pour optimiser Winrate & R:R.',
+    auteur: 'TradeLog Strategie',
+    version: '2.1.0',
+    type: 'overlay',
+    actif: false,
+    visibleSurGraphique: false,
+    collecteActive: true,
+    parametres: {
+      filtreVague: 'VAGUE_2',
+      modeSelectionOB: 'EXTREME_SEUL',
+      modeInvalidationOB: 'MECHE_SL_REEL',
+      swingLength: 8,
+      exigerFVG: false,
+      exigerSweepLiquiditeAvant: true,
+      rejeterOBZonePremium: true,
+      activerPlanDeGuerre: true,
+      modeDelaiMaturation: 'AUTO_UT',
+      delaiMaturationMinBougies: 18,
+      bougiesSurvieApresTouche: 2,
+      rejeterEnlisementAvantEntree: true,
+      maxCloturesDansOBAvantEntree: 2,
+      rrMinimumEntree: 2.0,
+      activerBreakeven65Pct: true,
+      maxCloturesDansOBPendantGuerre: 6,
+      reduireSlMoitieApresBougies: 18,
+      sortirSurChochInverse: false,
+      afficherReperesGuerre: true,
+      exigerInducementDevantOB: false,
+      exigerAlignementTendanceFond: false,
+      periodeEMATendance: 200,
+      lookbackSweepBougies: 100,
+      afficherNiveauSweep: true,
+      afficherStructure: true,
+      afficherBandeauStats: true,
+      masquerOBCasses: false,
+      masquerOBProteges: false,
+      maxLookbackBougies: 600,
+      modeVisuel: 'COMPLET',
+    },
+    definitionsVariables: [
+      {
+        cle: 'filtreVague',
+        label: 'Vague de Structure à Afficher',
+        description: 'Permet d\'isoler uniquement la Vague 2 (1er BOS, défaut recommandé), la Vague 1 (CHoCH), ou de comparer toutes les vagues',
+        type: 'select',
+        valeurParDefaut: 'VAGUE_2',
+        options: [
+          { label: 'Vague 2 seulement (1er BOS - Recommandé)', value: 'VAGUE_2' },
+          { label: 'Toutes les vagues (V1 + V2 + V3+)', value: 'TOUTES' },
+          { label: 'Vague 1 seulement (CHoCH)', value: 'VAGUE_1' },
+          { label: 'Vagues 1 & 2', value: 'VAGUES_1_ET_2' },
+          { label: 'Vague 3+ (Tendance mature)', value: 'VAGUE_3_PLUS' },
+        ],
+        groupe: 'Filtre par Vague (Hypothèse V1 vs V2)',
+      },
+      {
+        cle: 'modeSelectionOB',
+        label: 'Order Blocks Retenus dans la Jambe',
+        description: 'EXTREME_SEUL (meilleur OB validé sur 78 ans) ou TOUS les OB intacts de la jambe',
+        type: 'select',
+        valeurParDefaut: 'EXTREME_SEUL',
+        options: [
+          { label: 'OB extrême uniquement (Recommandé)', value: 'EXTREME_SEUL' },
+          { label: 'Tous les OB intacts de la jambe', value: 'TOUS' },
+        ],
+        groupe: 'Détection Structure & Order Blocks',
+      },
+      {
+        cle: 'modeInvalidationOB',
+        label: 'Mode d\'Invalidation (SL & TP)',
+        description: 'MECHE_SL_REEL reflète à 100% un vrai SL broker (cassé dès traversée en mèche), ou CLOTURE pour attendre la clôture de bougie',
+        type: 'select',
+        valeurParDefaut: 'MECHE_SL_REEL',
+        options: [
+          { label: 'Simple traversée / Mèche = Vrai SL (Défaut)', value: 'MECHE_SL_REEL' },
+          { label: 'Clôture au-delà de l\'OB (Structure pure)', value: 'CLOTURE' },
+        ],
+        groupe: 'Détection Structure & Order Blocks',
+      },
+      {
+        cle: 'swingLength',
+        label: 'Sensibilité Pivots Structure (Swing)',
+        description: 'Nombre de bougies à gauche et droite pour valider un sommet ou creux (défaut: 8 sur V2)',
+        type: 'number',
+        valeurParDefaut: 8,
+        min: 2,
+        max: 20,
+        step: 1,
+        groupe: 'Détection Structure & Order Blocks',
+      },
+      {
+        cle: 'exigerFVG',
+        label: 'Exiger un FVG (Déséquilibre) sur l\'OB',
+        description: 'Filtre uniquement les Order Blocks ayant laissé un Fair Value Gap juste après eux',
+        type: 'boolean',
+        valeurParDefaut: false,
+        groupe: 'Détection Structure & Order Blocks',
+      },
+      {
+        cle: 'exigerSweepLiquiditeAvant',
+        label: '💧 Exiger un Sweep de Liquidité avant l\'OB',
+        description: 'L\'origine/OB doit avoir balayé un pivot intact précédent (cœur de la protection sur V2)',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Contexte & Filtres de Protection',
+      },
+      {
+        cle: 'rejeterOBZonePremium',
+        label: '📐 Rejeter les OB en Zone Premium (> 50 %)',
+        description: 'Exclut les OB situés dans la moitié haute (achat) ou basse (vente) de la jambe (< 50 % de retracement)',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Contexte & Filtres de Protection',
+      },
+      {
+        cle: 'exigerInducementDevantOB',
+        label: '🎯 Exiger un Inducement (IDM) devant l\'OB',
+        description: 'Exige un micro-creux/sommet piégé juste devant l\'OB avant le retour du prix',
+        type: 'boolean',
+        valeurParDefaut: false,
+        groupe: 'Contexte & Filtres de Protection',
+      },
+      {
+        cle: 'exigerAlignementTendanceFond',
+        label: '📈 Aligner avec la Tendance de Fond (EMA 200)',
+        description: 'N\'affiche que les OB dans le sens de l\'EMA 200 (déconseillé sur V2 de retournement)',
+        type: 'boolean',
+        valeurParDefaut: false,
+        groupe: 'Contexte & Filtres de Protection',
+      },
+      {
+        cle: 'lookbackSweepBougies',
+        label: 'Recul Recherche Liquidité Balayée (Bougies)',
+        description: 'Nombre max de bougies amont pour trouver le pivot balayé avant l\'OB (défaut: 100)',
+        type: 'number',
+        valeurParDefaut: 100,
+        min: 15,
+        max: 300,
+        step: 5,
+        groupe: 'Contexte & Filtres de Protection',
+      },
+      {
+        cle: 'afficherNiveauSweep',
+        label: 'Tracer la Ligne de Liquidité Balayée 💧',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Contexte & Filtres de Protection',
+      },
+      {
+        cle: 'activerPlanDeGuerre',
+        label: '⚔️ Activer le Plan de Guerre (Avant + Pendant)',
+        description: 'Combine maturation adaptée à l\'UT, survie après contact, R:R >= 2 et gestion dynamique (BE 65%, SL -0.5R, CHoCH inverse)',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Avant la Guerre (Maturation & Entrée)',
+      },
+      {
+        cle: 'modeDelaiMaturation',
+        label: 'Délai de Maturation (Avant Touche)',
+        description: 'AUTO_UT adapte le délai au timeframe (M15=0b, H1=24b, H4=18b, D1=24b)',
+        type: 'select',
+        valeurParDefaut: 'AUTO_UT',
+        options: [
+          { label: 'Automatique selon UT (Recommandé)', value: 'AUTO_UT' },
+          { label: 'Manuel (nb de bougies fixe)', value: 'MANUEL' },
+          { label: 'Aucun délai (0 bougie)', value: 'AUCUN' },
+        ],
+        groupe: 'Avant la Guerre (Maturation & Entrée)',
+      },
+      {
+        cle: 'delaiMaturationMinBougies',
+        label: 'Maturation Manuelle (Bougies)',
+        description: 'Nombre minimum de bougies entre BOS et retour si mode MANUEL (défaut: 18)',
+        type: 'number',
+        valeurParDefaut: 18,
+        min: 0,
+        max: 60,
+        step: 1,
+        groupe: 'Avant la Guerre (Maturation & Entrée)',
+      },
+      {
+        cle: 'bougiesSurvieApresTouche',
+        label: 'Bougies de Survie après Contact',
+        description: 'Attente de confirmation avant entrée (2 = 8h H4 équilibré, 6 = 24h H4 haut Winrate ; 0 auto en M15)',
+        type: 'number',
+        valeurParDefaut: 2,
+        min: 0,
+        max: 18,
+        step: 1,
+        groupe: 'Avant la Guerre (Maturation & Entrée)',
+      },
+      {
+        cle: 'rejeterEnlisementAvantEntree',
+        label: '🚫 Refuser Enlisement Avant Entrée',
+        description: 'Écarte le trade si le prix reste scotché en clôture dans l\'OB pendant la fenêtre de survie',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Avant la Guerre (Maturation & Entrée)',
+      },
+      {
+        cle: 'maxCloturesDansOBAvantEntree',
+        label: 'Clôtures Max dans l\'OB Avant Entrée',
+        description: 'Maximum autorisé de bougies clôturées dans l\'OB pendant l\'observation (2 = refuse le blocage 3/3 ; 1 = mode strict PF 3.03)',
+        type: 'number',
+        valeurParDefaut: 2,
+        min: 0,
+        max: 10,
+        step: 1,
+        groupe: 'Avant la Guerre (Maturation & Entrée)',
+      },
+      {
+        cle: 'rrMinimumEntree',
+        label: 'R:R Potentiel Minimum à l\'Entrée',
+        description: 'Refuse l\'entrée si le gain restant jusqu\'au TP BOS est inférieur à ce multiple de risque (défaut: 2.0)',
+        type: 'number',
+        valeurParDefaut: 2.0,
+        min: 0,
+        max: 10,
+        step: 0.5,
+        groupe: 'Avant la Guerre (Maturation & Entrée)',
+      },
+      {
+        cle: 'activerBreakeven65Pct',
+        label: '🛡️ Breakeven Tardif à 65 % du TP',
+        description: 'Remonte le SL à l\'entrée uniquement lorsque 65 % du trajet vers le TP BOS est atteint',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Pendant la Guerre (Gestion Tactique)',
+      },
+      {
+        cle: 'maxCloturesDansOBPendantGuerre',
+        label: 'Sortie Enlisement après N Clôtures dans OB',
+        description: 'Ferme la position si le prix cumule N bougies clôturées dans l\'OB avant Breakeven (défaut: 6 en Swing = 24h H4 ; 0 = désactivé)',
+        type: 'number',
+        valeurParDefaut: 6,
+        min: 0,
+        max: 24,
+        step: 1,
+        groupe: 'Pendant la Guerre (Gestion Tactique)',
+      },
+      {
+        cle: 'reduireSlMoitieApresBougies',
+        label: 'Réduire SL à -0.5R après (Bougies)',
+        description: 'Resserre le SL à mi-risque (-0.5R) si le trade dure au moins N bougies sans TP (0 = désactivé, auto 0 en M15)',
+        type: 'number',
+        valeurParDefaut: 18,
+        min: 0,
+        max: 60,
+        step: 1,
+        groupe: 'Pendant la Guerre (Gestion Tactique)',
+      },
+      {
+        cle: 'sortirSurChochInverse',
+        label: 'Retraite sur CHoCH Opposé (Optionnel)',
+        description: 'Clôture la position si la structure se retourne (CHoCH inverse) — désactivé par défaut suite aux tests LTF/HTF',
+        type: 'boolean',
+        valeurParDefaut: false,
+        groupe: 'Pendant la Guerre (Gestion Tactique)',
+      },
+      {
+        cle: 'afficherReperesGuerre',
+        label: 'Tracer Repères Tactiques (TP, BE 65%, SL -0.5R)',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Pendant la Guerre (Gestion Tactique)',
+      },
+      {
+        cle: 'maxLookbackBougies',
+        label: 'Historique Analysé (Bougies)',
+        description: 'Nombre de bougies scannées pour détecter les vagues et calculer les stats V1 vs V2',
+        type: 'number',
+        valeurParDefaut: 600,
+        min: 100,
+        max: 3000,
+        step: 100,
+        groupe: 'Détection Structure & Order Blocks',
+      },
+      {
+        cle: 'afficherStructure',
+        label: 'Tracer CHoCH / BOS sur le Graphique',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Affichage & Audit Visuel',
+      },
+      {
+        cle: 'afficherBandeauStats',
+        label: 'Badge Stats Winrate & R:R sur Dernière Bougie',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Affichage & Audit Visuel',
+      },
+      {
+        cle: 'masquerOBCasses',
+        label: 'Masquer les OB Cassés ❌',
+        type: 'boolean',
+        valeurParDefaut: false,
+        groupe: 'Affichage & Audit Visuel',
+      },
+      {
+        cle: 'masquerOBProteges',
+        label: 'Masquer les OB déjà Protégés ✅',
+        type: 'boolean',
+        valeurParDefaut: false,
+        groupe: 'Affichage & Audit Visuel',
+      },
+      {
+        cle: 'modeVisuel',
+        label: 'Mode d\'Affichage',
+        type: 'select',
+        valeurParDefaut: 'COMPLET',
+        options: [
+          { label: 'Complet (CHoCH/BOS + OB V2 ✅)', value: 'COMPLET' },
+          { label: 'Épuré (V2 ✅)', value: 'EPURE' },
+        ],
+        groupe: 'Affichage & Audit Visuel',
+      },
+    ],
+    creeLe: '2026-12-07T00:00:00.000Z',
+    misAJourLe: '2026-12-08T00:00:00.000Z',
+    code: `return {
+  calculer: function(contexte) {
+    const { bougies, parametres, timeframe } = contexte;
+    if (!bougies || bougies.length < 20) return { donnees: {}, primitives: {} };
+
+    const res = calculerOrderBlocksProtegesVagues(bougies, {
+      ...parametres,
+      chartTimeframe: timeframe,
+    });
+
+    return {
+      donnees: res,
+      primitives: res.primitives,
+      typeSpecial: 'order-blocks-proteges-vagues'
     };
   }
 };`
@@ -5909,6 +6693,12 @@ export function convertirScriptTypeScriptEnJavaScript(codeTS: string): string {
       js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerSandboxDojiShvedPlage(contexte.bougies, { ...contexte.parametres, donneesM1: contexte.donneesM1, chartTimeframe: contexte.timeframe });\n  }\n};\n`;
     } else if (js.includes('calculerOrchestrateurSMC')) {
       js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerOrchestrateurSMC(contexte.bougies, { ...contexte.parametres, donneesM1: contexte.donneesM1, chartTimeframe: contexte.timeframe });\n  }\n};\n`;
+    } else if (js.includes('calculerOrchestrateurAimantTP')) {
+      js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerOrchestrateurAimantTP(contexte.bougies, { ...contexte.parametres, donneesM1: contexte.donneesM1, chartTimeframe: contexte.timeframe });\n  }\n};\n`;
+    } else if (js.includes('calculerLiquidationReintegrationLTF')) {
+      js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerLiquidationReintegrationLTF(contexte.bougies, { ...contexte.parametres, donneesM1: contexte.donneesM1, chartTimeframe: contexte.timeframe });\n  }\n};\n`;
+    } else if (js.includes('calculerOrderBlocksProtegesVagues')) {
+      js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerOrderBlocksProtegesVagues(contexte.bougies, { ...contexte.parametres, chartTimeframe: contexte.timeframe });\n  }\n};\n`;
     } else if (js.includes('calculerShvedBrokenSRMTF')) {
       js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerShvedBrokenSRMTF(contexte.bougies, { ...contexte.parametres, donneesM1: contexte.donneesM1, chartTimeframe: contexte.timeframe });\n  }\n};\n`;
     } else if (js.includes('calculerLiquidationSweepCombo')) {
@@ -6069,10 +6859,25 @@ export function recupererIndicateursStockes(): IndicatorScript[] {
           }
         }
 
+        // 🔄 Migration unique v1.0.0 -> v2.0.0 -> v2.1.0 pour Order Blocks Protégés par Vague
+        if (s.id === 'script-order-blocks-proteges-vagues' && (!s.version || s.version === '1.0.0' || s.version === '2.0.0')) {
+          if (!s.version || s.version === '1.0.0') {
+            if (paramsMigres.filtreVague === 'TOUTES') {
+              paramsMigres.filtreVague = 'VAGUE_2';
+            }
+            if (paramsMigres.swingLength === 5) {
+              paramsMigres.swingLength = 8;
+            }
+          }
+          paramsMigres.sortirSurChochInverse = false;
+          aModifieAuVol = true;
+        }
+
         return {
           ...s,
           nom: officiel.nom,
           description: officiel.description,
+          version: officiel.version,
           code: officiel.code,
           definitionsVariables: officiel.definitionsVariables,
           parametres: paramsMigres,
@@ -6242,6 +7047,9 @@ function recupererConstructeurScript(codeScript: string): Function {
       'calculerSweepNiveauShvedLePlusFort',
       'calculerSandboxDojiShvedPlage',
       'calculerOrchestrateurSMC',
+      'calculerOrchestrateurAimantTP',
+      'calculerLiquidationReintegrationLTF',
+      'calculerOrderBlocksProtegesVagues',
       codeScript
     );
     cacheFonctionsScripts.set(codeScript, fn);
@@ -6297,7 +7105,10 @@ export function evaluerIndicateurScript(
       calculerShvedBrokenSRMTF,
       calculerSweepNiveauShvedLePlusFort,
       calculerSandboxDojiShvedPlage,
-      calculerOrchestrateurSMC
+      calculerOrchestrateurSMC,
+      calculerOrchestrateurAimantTP,
+      calculerLiquidationReintegrationLTF,
+      calculerOrderBlocksProtegesVagues
     );
 
     // 2️⃣ Si le script expose une méthode calculer()

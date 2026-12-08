@@ -85,6 +85,109 @@ export interface BotDecision {
 }
 
 /**
+ * Modes d'entrée disponibles pour la prise de position Fractale (HTF ➔ LTF).
+ */
+export type ModeEntreeFractal =
+  | 'CONFIRMATION_DOJI_LTF'
+  | 'DIRECT_OB_CASCADE'
+  | 'DIRECT_DERNIER_OB'
+  | 'DIRECT_OB_RANG_MIN';
+
+/**
+ * Définit la plage de prix du Setup Maître HTF dans laquelle on recherche les Order Blocks
+ * ou la confirmation LTF.
+ */
+export type PlageRechercheHTF =
+  | 'SL_VERS_CLOTURE_B2'
+  | 'PLAGE_RANGE_DOJI'
+  | 'SL_VERS_TP_HTF';
+
+/**
+ * Niveau d'entrée sur le rectangle d'un Order Block (en mode Direct OB).
+ */
+export type NiveauEntreeOB = 'BORD_EXTERNE' | 'MILIEU_50';
+
+/**
+ * Portée temporelle de détection des Order Blocks LTF pour un Setup HTF donné.
+ */
+export type PorteeDetectionOB =
+  | 'AVANT_CONFIRMATION_HTF'
+  | 'AVANT_ET_APRES_CONFIRMATION_HTF';
+
+/**
+ * Métadonnées fractales attachées à un trade simulé pour alimenter l'analyse statistique OB.
+ */
+export interface MetaTradeFractal {
+  setupHTFId: string;
+  modeEntree: ModeEntreeFractal;
+  plageRechercheHTF: PlageRechercheHTF;
+  timeframeOB: string;
+  timeframeConfirmation?: string;
+  rangOBDepuisPrix?: number;
+  rangOBDepuisSL?: number;
+  estDernierOB?: boolean;
+  profondeurPlagePct?: number;
+  obAvecFVG?: boolean;
+  numeroTentative: number;
+}
+
+/**
+ * Ligne statistique agrégée pour une catégorie d'Order Block (rang, profondeur, FVG...).
+ */
+export interface StatLigneCategorieOB {
+  cle: string;
+  label: string;
+  trades: number;
+  gagnants: number;
+  perdants: number;
+  winratePct: number;
+  rrMoyen: number;
+  esperanceR: number;
+  pnlNetR: number;
+  pnlNetMontant: number;
+}
+
+/**
+ * Analyse statistique détaillée des performances par Order Block en Mode Fractal.
+ */
+export interface StatistiquesOrderBlocksFractal {
+  totalSetupsHTF: number;
+  setupsHTFAvecTrade: number;
+  setupsHTFGagnants: number;
+  parRangDepuisPrix: StatLigneCategorieOB[];
+  parRangDepuisSL: StatLigneCategorieOB[];
+  parProfondeurPlage: StatLigneCategorieOB[];
+  parPresenceFVG: StatLigneCategorieOB[];
+  cascade: {
+    tentativesMoyennesAvantGain: number;
+    tauxReussiteDesLe1erOB: number;
+    tauxReussiteApresEchecs: number;
+    coutMoyenEchecsEnR: number;
+  };
+  conclusionAutomatique: string;
+}
+
+/**
+ * Résultat synthétique d'une variante lors du Tournoi comparatif multi-variantes.
+ */
+export interface ResultatVarianteTournoi {
+  id: string;
+  nom: string;
+  description: string;
+  modeEntree: ModeEntreeFractal | 'HTF_PUR';
+  filtreZoneOB?: 'TOUTE_LA_PLAGE' | 'TOUT_OB_PROTEGE' | 'DERNIER_OB_UNIQUEMENT';
+  rangMinOB?: number;
+  totalTrades: number;
+  winratePourcentage: number;
+  ratioRRMoyen: number;
+  esperanceR: number;
+  profitFactor: number;
+  maxDrawdownPourcentage: number;
+  pnlNetPourcentage: number;
+  pnlNetMontant: number;
+}
+
+/**
  * Détail d'un trade simulé exécuté par le bot.
  */
 export interface TradeBotSimule {
@@ -104,6 +207,7 @@ export interface TradeBotSimule {
   ratioRR: number;
   dureeBougies: number;
   commentaire?: string;
+  metaFractal?: MetaTradeFractal;
 }
 
 /**
@@ -134,4 +238,5 @@ export interface RapportPerformance {
     capital: number;
   }>;
   trades: TradeBotSimule[];
+  analyticsOrderBlocks?: StatistiquesOrderBlocksFractal;
 }

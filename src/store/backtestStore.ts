@@ -5,6 +5,12 @@ import type { MacroEvent, FundamentalSnapshot } from '@/types/fundamental'
 import { computeSnapshotAtTimestamp } from '@/lib/fundamentalEngine'
 import type { IndicatorScript } from '@/types/indicatorScript'
 import { recupererIndicateursStockes, sauvegarderIndicateurStocke } from '@/lib/indicators/indicatorEngine'
+import type {
+  ModeEntreeFractal,
+  PlageRechercheHTF,
+  NiveauEntreeOB,
+  PorteeDetectionOB,
+} from '@/types/bot'
 
 /**
  * Représente un trade simulé pendant la session de backtesting.
@@ -100,6 +106,15 @@ export interface ConfigTesteurVisuelBotSMC {
   pauseAutoSurSetupHTF: boolean; // Met en pause dès qu'un Setup Maître HTF est confirmé
   pauseAutoSurTradeLTF: boolean; // Met en pause dès qu'un trade LTF est ouvert par le bot
   parametresSMC: Record<string, any>;
+  // Paramètres modulaires avancés du Bot Fractal (optionnels pour rétrocompatibilité)
+  modeEntreeFractal?: ModeEntreeFractal;
+  plageRechercheHTF?: PlageRechercheHTF;
+  timeframeOB?: string;
+  timeframeConfirmation?: string;
+  niveauEntreeOB?: NiveauEntreeOB;
+  porteeDetectionOB?: PorteeDetectionOB;
+  rangMinOB?: number;
+  maxTentativesParSetupHTF?: number;
 }
 
 interface BacktestState {
@@ -250,6 +265,7 @@ export const useBacktestStore = create<BacktestState>()(
             ...config.parametresSMC,
             activerCalqueFractalHTF: config.modeFractal,
             timeframeMaitreFractal: config.timeframeHTF || '4h',
+            plageRechercheHTF: config.plageRechercheHTF || 'PLAGE_RANGE_DOJI',
             afficherOrderBlocksProteges: true,
           },
           misAJourLe: new Date().toISOString(),

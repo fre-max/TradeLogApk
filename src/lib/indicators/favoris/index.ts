@@ -29,4 +29,7 @@ export * from './sandboxDojiShvedPlage';
 export * from './moneyManagementDynamique';
 export * from './unmitigatedOverlapProfile';
 export * from './orchestrateurSMC';
+export * from './orchestrateurAimantTP';
+export * from './liquidationReintegrationLTF';
+export * from './orderBlocksProtegesVagues';
 

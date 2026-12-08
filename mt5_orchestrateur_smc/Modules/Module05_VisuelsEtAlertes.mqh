@@ -501,50 +501,374 @@ void DeclencherAlerteSetupConfirmeMT5(
 }
 
 /**
- * 🎨 Applique automatiquement le thème visuel exact de TradingView (Dark Mode) au graphique MT5 :
+ * 🎨 Applique automatiquement le thème visuel exact de TradingView (Dark Mode) sur un graphique MT5 :
  * - Fond : #131722 (Bleu nuit TradingView)
- * - Bougies Haussières (Corps + Mèches) : #26A69A (Vert Teal TradingView)
- * - Bougies Baissières (Corps + Mèches) : #EF5350 (Rouge Corail TradingView)
- * - Grille et Volumes : Masqués pour une lecture 100% pure des bougies
- * - Décalage à droite (Chart Shift) : Activé (18%) avec Zoom optimal (échelle 3)
+ * - Bougies Haussières (Corps + Mèches) : #089981 (Vert TradingView)
+ * - Bougies Baissières (Corps + Mèches) : #F23645 (Rouge TradingView)
+ * - Suppression des boutons One-Click BUY/SELL, volumes et séparateurs pour une vue épurée
+ * - Décalage à droite (Chart Shift 20%) avec Zoom confortable (échelle 2)
  *
  * Exemple :
- * AppliquerThemeTradingViewMT5(0);
+ * AppliquerThemeTradingViewMT5(chartId);
  */
 void AppliquerThemeTradingViewMT5(long chartId = 0)
 {
-   // 1️⃣ Mode Bougies Japonaises + Zoom lisible + Espace à droite comme sur TradingView
+   // 1️⃣ Mode Bougies Japonaises + Zoom lisible (~110 bougies en 1600px) + Espace à droite façon TradingView
    ChartSetInteger(chartId, CHART_MODE, CHART_CANDLES);
    ChartSetInteger(chartId, CHART_SCALE, 3);
    ChartSetInteger(chartId, CHART_AUTOSCROLL, true);
    ChartSetInteger(chartId, CHART_SHIFT, true);
-   ChartSetDouble(chartId,  CHART_SHIFT_SIZE, 18.0);
+   ChartSetDouble(chartId,  CHART_SHIFT_SIZE, 20.0);
 
-   // 2️⃣ Masquer la grille, les volumes, les séparateurs de période et la ligne Ask
-   ChartSetInteger(chartId, CHART_SHOW_GRID, false);
+   // 2️⃣ Masquer le panneau One-Click BUY/SELL, les volumes, les séparateurs et la ligne Ask
+   ChartSetInteger(chartId, CHART_SHOW_ONE_CLICK, false);
+   ChartSetInteger(chartId, CHART_SHOW_GRID, true);
    ChartSetInteger(chartId, CHART_SHOW_VOLUMES, CHART_VOLUME_HIDE);
    ChartSetInteger(chartId, CHART_SHOW_PERIOD_SEP, false);
    ChartSetInteger(chartId, CHART_SHOW_ASK_LINE, false);
    ChartSetInteger(chartId, CHART_SHOW_OHLC, true);
+   ChartSetInteger(chartId, CHART_SHOW_DATE_SCALE, true);
+   ChartSetInteger(chartId, CHART_SHOW_PRICE_SCALE, true);
 
-   // 3️⃣ Palette officielle TradingView Dark (#131722, #B2B5BE, #26A69A, #EF5350)
+   // 3️⃣ Palette officielle TradingView Dark (#131722, #B2B5BE, #089981, #F23645)
    ChartSetInteger(chartId, CHART_COLOR_BACKGROUND, C'19,23,34');     // Fond #131722
    ChartSetInteger(chartId, CHART_COLOR_FOREGROUND, C'178,181,190');  // Axes #B2B5BE
-   ChartSetInteger(chartId, CHART_COLOR_GRID,       C'30,34,45');     // Grille #1E222D
+   ChartSetInteger(chartId, CHART_COLOR_GRID,       C'26,30,41');     // Grille très discrète
 
-   // Bougies Haussières (Corps + Mèches) : Vert TradingView #26A69A
-   ChartSetInteger(chartId, CHART_COLOR_CANDLE_BULL, C'38,166,154');  // #26A69A
-   ChartSetInteger(chartId, CHART_COLOR_CHART_UP,    C'38,166,154');  // #26A69A
+   // Bougies Haussières (Corps + Mèches) : Vert TradingView #089981
+   ChartSetInteger(chartId, CHART_COLOR_CANDLE_BULL, C'8,153,129');   // #089981
+   ChartSetInteger(chartId, CHART_COLOR_CHART_UP,    C'8,153,129');   // #089981
 
-   // Bougies Baissières (Corps + Mèches) : Rouge TradingView #EF5350
-   ChartSetInteger(chartId, CHART_COLOR_CANDLE_BEAR, C'239,83,80');   // #EF5350
-   ChartSetInteger(chartId, CHART_COLOR_CHART_DOWN,  C'239,83,80');   // #EF5350
+   // Bougies Baissières (Corps + Mèches) : Rouge TradingView #F23645
+   ChartSetInteger(chartId, CHART_COLOR_CANDLE_BEAR, C'242,54,69');   // #F23645
+   ChartSetInteger(chartId, CHART_COLOR_CHART_DOWN,  C'242,54,69');   // #F23645
 
-   // Bougies Doji parfaites (Open == Close) : Gris clair TradingView
+   // Bougies Doji parfaites (Open == Close) et prix Bid
    ChartSetInteger(chartId, CHART_COLOR_CHART_LINE,  C'178,181,190');
+   ChartSetInteger(chartId, CHART_COLOR_BID,         C'120,123,134');
+}
 
-   // Ligne du prix actuel (Bid) discrète
-   ChartSetInteger(chartId, CHART_COLOR_BID,         C'93,96,107');
+#define PREFIXE_CAPTURE_TV "SMC_CAP_"
+#define PREFIXE_FILIGRANE_SMC "SMC_WM_"
+
+/**
+ * Convertit un timeframe MT5 en libellé court lisible style TradingView ("H1", "H4", "D1").
+ */
+string FormaterTimeframeFiligraneMT5(ENUM_TIMEFRAMES tf)
+{
+   switch(tf)
+   {
+      case PERIOD_M15: return "M15";
+      case PERIOD_M30: return "M30";
+      case PERIOD_H1:  return "H1";
+      case PERIOD_H4:  return "H4";
+      case PERIOD_D1:  return "D1";
+      case PERIOD_W1:  return "W1";
+      case PERIOD_MN1: return "MN1";
+   }
+   string nom = EnumToString(tf);
+   StringReplace(nom, "PERIOD_", "");
+   return nom;
+}
+
+/**
+ * 🏷️ Dessine un filigrane discret en arrière-plan au centre du graphique (Paire, UT + description),
+ * exactement comme sur TradingView, derrière les bougies (OBJPROP_BACK = true).
+ * Si largeurCiblePx/hauteurCiblePx sont fournis (> 0), centre sur la résolution de capture (ex: 1600x900).
+ *
+ * Exemple :
+ * DessinerFiligraneTradingViewMT5(chartId, "EURUSD", PERIOD_H1, 1600, 900);
+ */
+void DessinerFiligraneTradingViewMT5(
+   long chartId,
+   string symbole,
+   ENUM_TIMEFRAMES periode,
+   int largeurCiblePx = 0,
+   int hauteurCiblePx = 0
+)
+{
+   int largeur = (largeurCiblePx > 0) ? largeurCiblePx : (int)ChartGetInteger(chartId, CHART_WIDTH_IN_PIXELS);
+   int hauteur = (hauteurCiblePx > 0) ? hauteurCiblePx : (int)ChartGetInteger(chartId, CHART_HEIGHT_IN_PIXELS);
+   if(largeur <= 0) largeur = 1280;
+   if(hauteur <= 0) hauteur = 720;
+
+   // Mélange discret (14%) entre la couleur de fond et un gris-bleu lisible pour ne jamais gêner les bougies
+   color fond = (color)ChartGetInteger(chartId, CHART_COLOR_BACKGROUND);
+   int rF = (int)(fond & 0xFF);
+   int gF = (int)((fond >> 8) & 0xFF);
+   int bF = (int)((fond >> 16) & 0xFF);
+   bool sombre = ((rF + gF + bF) / 3) < 128;
+   int rC = sombre ? 210 : 20;
+   int gC = sombre ? 220 : 25;
+   int bC = sombre ? 240 : 35;
+   int rFin = (int)MathRound(rF + (rC - rF) * 0.14);
+   int gFin = (int)MathRound(gF + (gC - gF) * 0.14);
+   int bFin = (int)MathRound(bF + (bC - bF) * 0.14);
+   color coulFiligrane = (color)((bFin << 16) | (gFin << 8) | rFin);
+
+   int centreX = largeur / 2;
+   int centreY = hauteur / 2;
+   string titre = symbole + ", " + FormaterTimeframeFiligraneMT5(periode);
+   string desc  = SymbolInfoString(symbole, SYMBOL_DESCRIPTION);
+
+   string nomSym = PREFIXE_FILIGRANE_SMC + "SYM";
+   if(ObjectFind(chartId, nomSym) < 0)
+      ObjectCreate(chartId, nomSym, OBJ_LABEL, 0, 0, 0);
+   ObjectSetInteger(chartId, nomSym, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+   ObjectSetInteger(chartId, nomSym, OBJPROP_ANCHOR, ANCHOR_CENTER);
+   ObjectSetInteger(chartId, nomSym, OBJPROP_XDISTANCE, centreX);
+   ObjectSetInteger(chartId, nomSym, OBJPROP_YDISTANCE, centreY - ((desc != "") ? 18 : 0));
+   ObjectSetString(chartId, nomSym, OBJPROP_TEXT, titre);
+   ObjectSetString(chartId, nomSym, OBJPROP_FONT, "Arial");
+   ObjectSetInteger(chartId, nomSym, OBJPROP_FONTSIZE, 56);
+   ObjectSetInteger(chartId, nomSym, OBJPROP_COLOR, coulFiligrane);
+   ObjectSetInteger(chartId, nomSym, OBJPROP_BACK, true);
+   ObjectSetInteger(chartId, nomSym, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(chartId, nomSym, OBJPROP_HIDDEN, true);
+   ObjectSetInteger(chartId, nomSym, OBJPROP_ZORDER, -1);
+
+   string nomDesc = PREFIXE_FILIGRANE_SMC + "DESC";
+   if(desc != "")
+   {
+      if(ObjectFind(chartId, nomDesc) < 0)
+         ObjectCreate(chartId, nomDesc, OBJ_LABEL, 0, 0, 0);
+      ObjectSetInteger(chartId, nomDesc, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(chartId, nomDesc, OBJPROP_ANCHOR, ANCHOR_CENTER);
+      ObjectSetInteger(chartId, nomDesc, OBJPROP_XDISTANCE, centreX);
+      ObjectSetInteger(chartId, nomDesc, OBJPROP_YDISTANCE, centreY + 34);
+      ObjectSetString(chartId, nomDesc, OBJPROP_TEXT, desc);
+      ObjectSetString(chartId, nomDesc, OBJPROP_FONT, "Arial");
+      ObjectSetInteger(chartId, nomDesc, OBJPROP_FONTSIZE, 18);
+      ObjectSetInteger(chartId, nomDesc, OBJPROP_COLOR, coulFiligrane);
+      ObjectSetInteger(chartId, nomDesc, OBJPROP_BACK, true);
+      ObjectSetInteger(chartId, nomDesc, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(chartId, nomDesc, OBJPROP_HIDDEN, true);
+      ObjectSetInteger(chartId, nomDesc, OBJPROP_ZORDER, -1);
+   }
+   else if(ObjectFind(chartId, nomDesc) >= 0)
+   {
+      ObjectDelete(chartId, nomDesc);
+   }
+}
+
+/**
+ * Trace un segment horodaté sur un graphique cible quelconque (pour la capture dédiée).
+ */
+void CreerSegmentSurGraphiqueCibleMT5(
+   long chartId,
+   string nomObjet,
+   datetime t1,
+   double p1,
+   datetime t2,
+   double p2,
+   color couleur,
+   int epaisseur,
+   ENUM_LINE_STYLE style
+)
+{
+   if(ObjectFind(chartId, nomObjet) >= 0)
+      ObjectDelete(chartId, nomObjet);
+   if(!ObjectCreate(chartId, nomObjet, OBJ_TREND, 0, t1, p1, t2, p2))
+      return;
+   ObjectSetInteger(chartId, nomObjet, OBJPROP_COLOR, couleur);
+   ObjectSetInteger(chartId, nomObjet, OBJPROP_WIDTH, epaisseur);
+   ObjectSetInteger(chartId, nomObjet, OBJPROP_STYLE, style);
+   ObjectSetInteger(chartId, nomObjet, OBJPROP_RAY_RIGHT, false);
+   ObjectSetInteger(chartId, nomObjet, OBJPROP_RAY_LEFT, false);
+   ObjectSetInteger(chartId, nomObjet, OBJPROP_BACK, false);
+   ObjectSetInteger(chartId, nomObjet, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(chartId, nomObjet, OBJPROP_HIDDEN, true);
+}
+
+/**
+ * Trace un rectangle rempli en arrière-plan (simule la transparence TradingView sur fond #131722).
+ */
+void CreerBoiteSurGraphiqueCibleMT5(
+   long chartId,
+   string nomObjet,
+   datetime t1,
+   double p1,
+   datetime t2,
+   double p2,
+   color couleurFond
+)
+{
+   if(ObjectFind(chartId, nomObjet) >= 0)
+      ObjectDelete(chartId, nomObjet);
+   if(!ObjectCreate(chartId, nomObjet, OBJ_RECTANGLE, 0, t1, p1, t2, p2))
+      return;
+   ObjectSetInteger(chartId, nomObjet, OBJPROP_COLOR, couleurFond);
+   ObjectSetInteger(chartId, nomObjet, OBJPROP_FILL, true);
+   ObjectSetInteger(chartId, nomObjet, OBJPROP_BACK, true);
+   ObjectSetInteger(chartId, nomObjet, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(chartId, nomObjet, OBJPROP_HIDDEN, true);
+}
+
+/**
+ * Place un texte ancré proprement sur un graphique cible (étiquettes TP, SL, Entrée, Liquidation).
+ */
+void CreerEtiquetteSurGraphiqueCibleMT5(
+   long chartId,
+   string nomObjet,
+   datetime tAncre,
+   double pAncre,
+   string texte,
+   color couleur,
+   int taillePolice,
+   ENUM_ANCHOR_POINT ancrage
+)
+{
+   if(ObjectFind(chartId, nomObjet) >= 0)
+      ObjectDelete(chartId, nomObjet);
+   if(!ObjectCreate(chartId, nomObjet, OBJ_TEXT, 0, tAncre, pAncre))
+      return;
+   ObjectSetString(chartId, nomObjet, OBJPROP_TEXT, texte);
+   ObjectSetString(chartId, nomObjet, OBJPROP_FONT, "Segoe UI Semibold");
+   ObjectSetInteger(chartId, nomObjet, OBJPROP_FONTSIZE, taillePolice);
+   ObjectSetInteger(chartId, nomObjet, OBJPROP_COLOR, couleur);
+   ObjectSetInteger(chartId, nomObjet, OBJPROP_ANCHOR, ancrage);
+   ObjectSetInteger(chartId, nomObjet, OBJPROP_BACK, false);
+   ObjectSetInteger(chartId, nomObjet, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(chartId, nomObjet, OBJPROP_HIDDEN, true);
+}
+
+/**
+ * 🎨 Dessine la position TradingView complète (boîtes TP/SL, ligne Entrée, segment S/R orange,
+ * flèche de liquidation) et cale automatiquement l'échelle verticale sur le graphique de capture.
+ *
+ * Exemple :
+ * DessinerPositionTradingViewCaptureMT5(chartId, "EURUSD", PERIOD_H1, setup, bougies, total);
+ */
+void DessinerPositionTradingViewCaptureMT5(
+   long chartId,
+   string symbole,
+   ENUM_TIMEFRAMES periode,
+   const SetupOrchestreSMC_MT5 &setup,
+   const BougieSMC &bougies[],
+   int totalBougies,
+   int largeurCapturePx = 1600,
+   int hauteurCapturePx = 900
+)
+{
+   // Toujours tracer le filigrane centré en arrière-plan même sur un graphique épuré
+   DessinerFiligraneTradingViewMT5(chartId, symbole, periode, largeurCapturePx, hauteurCapturePx);
+
+   if(totalBougies < 5)
+      return;
+
+   ObjectsDeleteAll(chartId, PREFIXE_CAPTURE_TV);
+
+   bool estAchat     = (setup.type == DIRECTION_ACHAT);
+   int secBougie     = MathMax(60, PeriodSeconds(periode));
+   int digitsSym     = (int)SymbolInfoInteger(symbole, SYMBOL_DIGITS);
+   double pointSym   = SymbolInfoDouble(symbole, SYMBOL_POINT);
+   if(pointSym <= 0.0)
+      pointSym = 0.00001;
+
+   // 1️⃣ Bornes horizontales de la boîte TradingView : du Doji jusqu'à la zone libre à droite
+   datetime tDerniere = bougies[totalBougies - 1].temps;
+   datetime tDebutBox = (setup.tempsDoji > 0) ? setup.tempsDoji : bougies[MathMax(0, totalBougies - 5)].temps;
+   if(tDebutBox < bougies[MathMax(0, totalBougies - 40)].temps)
+      tDebutBox = bougies[MathMax(0, totalBougies - 6)].temps;
+   datetime tFinBox   = tDerniere + (datetime)(secBougie * 6);
+
+   // 2️⃣ Boîtes TP (vert translucide) & SL (rouge translucide) + bordures nettes + étiquettes sans emoji carré sous Wine
+   CreerBoiteSurGraphiqueCibleMT5(chartId, PREFIXE_CAPTURE_TV + "BOX_TP", tDebutBox, setup.prixEntree, tFinBox, setup.prixTP, C'16,58,56');
+   CreerSegmentSurGraphiqueCibleMT5(chartId, PREFIXE_CAPTURE_TV + "BORD_TP", tDebutBox, setup.prixTP, tFinBox, setup.prixTP, C'8,153,129', 2, STYLE_SOLID);
+   CreerEtiquetteSurGraphiqueCibleMT5(
+      chartId,
+      PREFIXE_CAPTURE_TV + "TXT_TP",
+      tFinBox, setup.prixTP,
+      StringFormat("  TP%d %s (1:%.2f)", setup.ordreTP, DoubleToString(setup.prixTP, digitsSym), setup.ratioRR),
+      C'16,185,129', 9, ANCHOR_LEFT
+   );
+
+   CreerBoiteSurGraphiqueCibleMT5(chartId, PREFIXE_CAPTURE_TV + "BOX_SL", tDebutBox, setup.prixEntree, tFinBox, setup.prixSL, C'72,28,39');
+   CreerSegmentSurGraphiqueCibleMT5(chartId, PREFIXE_CAPTURE_TV + "BORD_SL", tDebutBox, setup.prixSL, tFinBox, setup.prixSL, C'242,54,69', 2, STYLE_SOLID);
+   CreerEtiquetteSurGraphiqueCibleMT5(
+      chartId,
+      PREFIXE_CAPTURE_TV + "TXT_SL",
+      tFinBox, setup.prixSL,
+      StringFormat("  SL %s", DoubleToString(setup.prixSL, digitsSym)),
+      C'242,54,69', 9, ANCHOR_LEFT
+   );
+
+   // 3️⃣ Ligne d'entrée bleue pointillée
+   CreerSegmentSurGraphiqueCibleMT5(chartId, PREFIXE_CAPTURE_TV + "LIG_ENTREE", tDebutBox, setup.prixEntree, tFinBox, setup.prixEntree, C'41,98,255', 2, STYLE_DASH);
+   CreerEtiquetteSurGraphiqueCibleMT5(
+      chartId,
+      PREFIXE_CAPTURE_TV + "TXT_ENTREE",
+      tFinBox, setup.prixEntree,
+      StringFormat("  ENTREE %s", DoubleToString(setup.prixEntree, digitsSym)),
+      C'96,165,250', 9, ANCHOR_LEFT
+   );
+
+   // 4️⃣ Segment orange pointillé du Support / Résistance liquidé
+   double niveauSR = 0.0;
+   if(setup.aMeilleureZone && setup.meilleureZone.zone.prixMedian > 0.0)
+   {
+      niveauSR = setup.meilleureZone.zone.prixMedian;
+      datetime tMinVis = bougies[MathMax(0, totalBougies - 55)].temps;
+      datetime tDebSR  = setup.meilleureZone.zone.dateDebut;
+      if(tDebSR < tMinVis)
+         tDebSR = tMinVis;
+      if(tDebSR >= tDerniere)
+         tDebSR = bougies[MathMax(0, totalBougies - 25)].temps;
+
+      CreerSegmentSurGraphiqueCibleMT5(chartId, PREFIXE_CAPTURE_TV + "LIG_SR", tDebSR, niveauSR, tDerniere, niveauSR, C'255,152,0', 2, STYLE_DASH);
+      CreerEtiquetteSurGraphiqueCibleMT5(
+         chartId,
+         PREFIXE_CAPTURE_TV + "TXT_SR",
+         tDebSR, niveauSR,
+         estAchat ? "SUPPORT LIQUIDE" : "RESISTANCE LIQUIDEE",
+         C'255,152,0', 8, estAchat ? ANCHOR_LEFT_LOWER : ANCHOR_LEFT_UPPER
+      );
+   }
+
+   // 5️⃣ Flèche discrète de liquidation sur la bougie portant la mèche extrême (B1 ou B2)
+   datetime tLiq = tDebutBox;
+   for(int k = 1; k < totalBougies; k++)
+   {
+      if(bougies[k].temps == setup.tempsDoji)
+      {
+         bool b1Extreme = estAchat
+            ? (bougies[k - 1].low <= bougies[k].low)
+            : (bougies[k - 1].high >= bougies[k].high);
+         tLiq = b1Extreme ? bougies[k - 1].temps : bougies[k].temps;
+         break;
+      }
+   }
+
+   double distRisk = MathMax(pointSym * 10.0, MathAbs(setup.prixEntree - setup.prixSL));
+   double yFleche  = estAchat ? (setup.prixSL - distRisk * 0.18) : (setup.prixSL + distRisk * 0.18);
+   CreerEtiquetteSurGraphiqueCibleMT5(
+      chartId,
+      PREFIXE_CAPTURE_TV + "FLECHE_LIQ",
+      tLiq, yFleche,
+      estAchat ? "▲ LIQUIDATION" : "▼ LIQUIDATION",
+      estAchat ? C'0,230,118' : C'255,82,82',
+      9,
+      estAchat ? ANCHOR_UPPER : ANCHOR_LOWER
+   );
+
+   // 6️⃣ Cadrage vertical automatique pour englober bougies, TP, SL, S/R et flèche
+   double pMin = MathMin(setup.prixEntree, MathMin(setup.prixSL, MathMin(setup.prixTP, yFleche)));
+   double pMax = MathMax(setup.prixEntree, MathMax(setup.prixSL, MathMax(setup.prixTP, yFleche)));
+   if(niveauSR > 0.0)
+   {
+      pMin = MathMin(pMin, niveauSR);
+      pMax = MathMax(pMax, niveauSR);
+   }
+   int debutCadrage = MathMax(0, totalBougies - 60);
+   for(int b = debutCadrage; b < totalBougies; b++)
+   {
+      if(bougies[b].low < pMin)  pMin = bougies[b].low;
+      if(bougies[b].high > pMax) pMax = bougies[b].high;
+   }
+   double margeVert = MathMax(pointSym * 10.0, (pMax - pMin) * 0.10);
+   ChartSetInteger(chartId, CHART_SCALEFIX, true);
+   ChartSetDouble(chartId, CHART_FIXED_MIN, pMin - margeVert);
+   ChartSetDouble(chartId, CHART_FIXED_MAX, pMax + margeVert);
 }
 
 /**

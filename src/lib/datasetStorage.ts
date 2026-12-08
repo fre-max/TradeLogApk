@@ -1,5 +1,6 @@
 import { get, set } from 'idb-keyval';
-import type { EchantillonIA, BoundingBoxYOLO } from '@/types/dataset';
+import type { EchantillonIA, BoundingBoxYOLO, ClasseSetupIA } from '@/types/dataset';
+import { exporterEtTelechargerFichier } from '@/lib/telechargementFichier';
 
 // Clé unique pour stocker la liste des échantillons dans IndexedDB
 const CLE_STORAGE_DATASET = 'ai_dataset_samples_v1';
@@ -200,9 +201,148 @@ names:
   2: poi
 `;
   racine.file('dataset.yaml', contenuYaml);
-  
-  // 4️⃣ Génération du blob ZIP final
+
+  // 4️⃣ Inclusion automatique du fichier universel 80 bougies OHLC si disponible
+  const { contenu: contenuJsonl, nbExportes } = construireContenuJSONL_OHLC(echantillons);
+  if (nbExportes > 0) {
+    racine.file('dataset_bougies_80.jsonl', contenuJsonl);
+  }
+
+  // 5️⃣ Génération du blob ZIP final
   return await zip.generateAsync({ type: 'blob' });
+}
+
+/**
+ * Nettoie un symbole pour correspondre exactement au format MT5 (ex: "EUR/USD" -> "EURUSD").
+ *
+ * Exemple :
+ * normaliserSymboleIA('EUR/USD') // "EURUSD"
+ */
+export function normaliserSymboleIA(paire: string): string {
+  if (!paire) return 'EURUSD';
+  return paire.replace(/[\/\-_\s]/g, '').trim().toUpperCase();
+}
+
+/**
+ * Standardise un timeframe vers la convention MT5 (ex: "4h" -> "H4", "1d" -> "D1").
+ *
+ * Exemple :
+ * normaliserTimeframeIA('4h') // "H4"
+ */
+export function normaliserTimeframeIA(tf: string): string {
+  if (!tf) return 'H1';
+  const maj = tf.trim().toUpperCase();
+  const table: Record<string, string> = {
+    '1': 'M1',
+    '5': 'M5',
+    '15': 'M15',
+    '30': 'M30',
+    '60': 'H1',
+    '240': 'H4',
+    '1440': 'D1',
+    '1M': 'M1',
+    '5M': 'M5',
+    '15M': 'M15',
+    '30M': 'M30',
+    '1H': 'H1',
+    '4H': 'H4',
+    '1D': 'D1',
+    '1W': 'W1',
+  };
+  return table[maj] || maj;
+}
+
+/**
+ * Formate un timestamp UNIX en secondes au format date MT5 UTC ("YYYY.MM.DD HH:MM").
+ *
+ * Exemple :
+ * formaterDateMT5(1681286400) // "2023.04.12 08:00"
+ */
+export function formaterDateMT5(tsSecondes: number): string {
+  const d = new Date(tsSecondes * 1000);
+  if (isNaN(d.getTime())) return '1970.01.01 00:00';
+  const annee = d.getUTCFullYear();
+  const mois = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const jour = String(d.getUTCDate()).padStart(2, '0');
+  const heure = String(d.getUTCHours()).padStart(2, '0');
+  const minute = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${annee}.${mois}.${jour} ${heure}:${minute}`;
+}
+
+/**
+ * Résout la classe normalisée ('buy_setup' | 'sell_setup' | 'no_setup') d'un échantillon.
+ */
+export function resoudreClasseEchantillon(echantillon: EchantillonIA): ClasseSetupIA {
+  if (echantillon.classeIA) return echantillon.classeIA;
+  if (echantillon.typeEchantillon === 'negatif') return 'no_setup';
+  if (echantillon.direction === 'short') return 'sell_setup';
+  return 'buy_setup';
+}
+
+/**
+ * Construit le contenu texte JSONL au schéma universel partagé avec MetaTrader 5.
+ * Seuls les échantillons contenant les bougies OHLC brutes sont exportés.
+ *
+ * Exemple :
+ * const { contenu, nbExportes } = construireContenuJSONL_OHLC(echantillons);
+ */
+export function construireContenuJSONL_OHLC(echantillons: EchantillonIA[]): {
+  contenu: string;
+  nbExportes: number;
+} {
+  const lignes: string[] = [];
+
+  for (const item of echantillons) {
+    if (!item.bougiesOHLC || item.bougiesOHLC.length === 0) continue;
+
+    // La dernière bougie de la fenêtre correspond à la bougie de décision (0 bougie future)
+    const derniereBougie = item.bougiesOHLC[item.bougiesOHLC.length - 1];
+    const timestampUnix = derniereBougie.t;
+
+    const objet = {
+      version: 1,
+      source: 'tradelog_replay',
+      symbole: normaliserSymboleIA(item.paire),
+      timeframe: normaliserTimeframeIA(item.timeframe),
+      date_bougie: formaterDateMT5(timestampUnix),
+      timestamp_unix: timestampUnix,
+      classe: resoudreClasseEchantillon(item),
+      nb_bougies: item.bougiesOHLC.length,
+      image: '',
+      bougies: item.bougiesOHLC,
+    };
+
+    lignes.push(JSON.stringify(objet));
+  }
+
+  const contenu = lignes.length > 0 ? lignes.join('\n') + '\n' : '';
+  return { contenu, nbExportes: lignes.length };
+}
+
+/**
+ * Exporte et télécharge le fichier JSONL universel des bougies OHLC (Web + APK Android).
+ *
+ * Exemple :
+ * const res = await exporterDatasetJSONL(echantillons);
+ */
+export async function exporterDatasetJSONL(
+  echantillons: EchantillonIA[]
+): Promise<{ nbExportes: number; message: string }> {
+  const { contenu, nbExportes } = construireContenuJSONL_OHLC(echantillons);
+  if (nbExportes === 0) {
+    throw new Error('Aucun échantillon avec bougies OHLC disponible à exporter.');
+  }
+
+  const dateJour = new Date().toISOString().split('T')[0];
+  const nomFichier = `tradelog_dataset_bougies_80_${dateJour}.jsonl`;
+  const res = await exporterEtTelechargerFichier(
+    nomFichier,
+    contenu,
+    'application/x-ndjson;charset=utf-8;'
+  );
+
+  console.log(`✅ [datasetStorage] Export JSONL OHLC réussi (${nbExportes} échantillons).`);
+  return { nbExportes, message: res.message };
 }
 
 /**

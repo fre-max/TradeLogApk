@@ -20,7 +20,7 @@ import { calculerZigZag } from '@/lib/indicators/zigzag';
 import { calculerUnmitigatedVolumeProfile } from '@/lib/indicators/unmitigatedVolumeProfile';
 import { recupererIndicateursStockes, evaluerIndicateurScript } from '@/lib/indicators/indicatorEngine';
 import { sauvegarderEchantillon, recupererTousLesEchantillons } from '@/lib/datasetStorage';
-import type { EchantillonIA } from '@/types/dataset';
+import type { EchantillonIA, BougieOHLCCompacte, ClasseSetupIA } from '@/types/dataset';
 import { useUIStore } from '@/store';
 import { TradeDrawer } from '@/components/trade/TradeDrawer';
 import { supabase } from '@/lib/supabase';
@@ -313,22 +313,73 @@ export function BacktestWorkspace() {
     });
   }, []);
 
-  // Capture un échantillon standardisé pour le dataset IA
-  const capturerSetupIA = async (typeEchantillon: 'positif' | 'negatif') => {
-    if (!chartRef.current) return;
-    setCapturantIA(true);
-    try {
-      console.log(`🚀 [Workspace] Début de la capture IA (${typeEchantillon})...`);
-      const resultat = await chartRef.current.capturerImageIA({ nbBougies: nbBougiesIA });
-      if (!resultat.blobClean || !resultat.blobAnnotated) {
-        addToast("Impossible de générer l'image IA du graphique", 'error');
-        return;
+  /**
+   * Extrait la fenêtre chronologique exacte des N dernières bougies jusqu'à indexFin inclus
+   * (0 bougie future) pour alimenter l'IA OHLC au format universel partagé avec MT5.
+   */
+  const extraireFenetreBougiesOHLC = (
+    donnees: Bougie[],
+    indexFin: number,
+    nbBougies: number
+  ): BougieOHLCCompacte[] => {
+    const debut = Math.max(0, indexFin - nbBougies + 1);
+    const tranche = donnees.slice(debut, indexFin + 1);
+
+    return tranche.map((b) => {
+      let tsSecondes = 0;
+      if (typeof b.time === 'number') {
+        tsSecondes = b.time > 10000000000 ? Math.floor(b.time / 1000) : Math.floor(b.time);
+      } else {
+        const ms = Date.parse(String(b.time));
+        tsSecondes = !isNaN(ms) ? Math.floor(ms / 1000) : 0;
       }
 
-      const [cleanBase64, annotatedBase64] = await Promise.all([
-        compresserEtConvertirEnBase64(resultat.blobClean),
-        compresserEtConvertirEnBase64(resultat.blobAnnotated),
-      ]);
+      return {
+        t: tsSecondes,
+        o: b.open,
+        h: b.high,
+        l: b.low,
+        c: b.close,
+        v: b.volume ?? 1,
+      };
+    });
+  };
+
+  // Capture un échantillon standardisé (80 bougies OHLC + image si disponible) pour le dataset IA
+  const capturerSetupIA = async (classe: ClasseSetupIA) => {
+    if (donneesCompletes.length === 0) {
+      addToast('Chargez d\'abord des bougies avant de capturer pour l\'IA.', 'info');
+      return;
+    }
+
+    setCapturantIA(true);
+    try {
+      console.log(`🚀 [Workspace] Début de la capture IA (${classe})...`);
+
+      // 1️⃣ Extraction prioritaire des N bougies OHLC brutes (strictement jusqu'à indexCourant)
+      const bougiesOHLC = extraireFenetreBougiesOHLC(donneesCompletes, indexCourant, nbBougiesIA);
+
+      // 2️⃣ Capture visuelle optionnelle (si le canvas échoue, on sauvegarde quand même les bougies OHLC)
+      let cleanBase64 = '';
+      let annotatedBase64 = '';
+      let boundingBoxes: EchantillonIA['boundingBoxes'] = [];
+
+      if (chartRef.current) {
+        try {
+          const resultat = await chartRef.current.capturerImageIA({ nbBougies: nbBougiesIA });
+          if (resultat.blobClean && resultat.blobAnnotated) {
+            [cleanBase64, annotatedBase64] = await Promise.all([
+              compresserEtConvertirEnBase64(resultat.blobClean),
+              compresserEtConvertirEnBase64(resultat.blobAnnotated),
+            ]);
+          }
+          if (classe !== 'no_setup') {
+            boundingBoxes = resultat.boundingBoxes || [];
+          }
+        } catch (errImg) {
+          console.warn('⚠️ [Workspace] Capture image ignorée, sauvegarde OHLC maintenue :', errImg);
+        }
+      }
 
       const bougieCourante = donneesCompletes[indexCourant];
       const dateDeclencheur = bougieCourante ? bougieCourante.time : Date.now();
@@ -338,15 +389,21 @@ export function BacktestWorkspace() {
       const risque = positionActive ? Math.abs(positionActive.prixEntree - positionActive.stopLoss) : 0;
       const rr = risque > 0 ? Number((gain / risque).toFixed(2)) : undefined;
 
+      const typeEchantillon: 'positif' | 'negatif' = classe === 'no_setup' ? 'negatif' : 'positif';
+      const direction: 'long' | 'short' | 'neutre' =
+        classe === 'buy_setup' ? 'long' : classe === 'sell_setup' ? 'short' : 'neutre';
+
       const nouvelEchantillon: EchantillonIA = {
         id: crypto.randomUUID(),
         dateCreation: new Date().toISOString(),
         paire: actif !== 'Aucun actif' && actif ? actif : paireCloud,
-        timeframe: timeframeSauvegarde || 'M5',
+        timeframe: timeframeSauvegarde || 'H1',
         typeEchantillon,
-        direction: typeEchantillon === 'positif' && positionActive ? positionActive.direction : 'neutre',
-        nbBougies: nbBougiesIA,
+        direction,
+        classeIA: classe,
+        nbBougies: bougiesOHLC.length,
         dateBougieDeclencheur: dateDeclencheur,
+        bougiesOHLC,
         prixEntree: positionActive?.prixEntree,
         stopLoss: positionActive?.stopLoss,
         takeProfit: positionActive?.takeProfit,
@@ -355,19 +412,16 @@ export function BacktestWorkspace() {
         sessionTrading: session as any,
         imageCleanBase64: cleanBase64,
         imageAnnotatedBase64: annotatedBase64,
-        boundingBoxes: typeEchantillon === 'positif' ? resultat.boundingBoxes : [],
+        boundingBoxes,
       };
 
       await sauvegarderEchantillon(nouvelEchantillon);
       const tous = await recupererTousLesEchantillons();
       setNbEchantillonsIA(tous.length);
 
-      addToast(
-        typeEchantillon === 'positif'
-          ? `✅ Setup IA capturé (${resultat.boundingBoxes.length} boîte YOLO calculée)`
-          : "✅ Échantillon négatif capturé pour l'IA (équilibrage dataset)",
-        'success'
-      );
+      const libelleClasse =
+        classe === 'buy_setup' ? 'BUY' : classe === 'sell_setup' ? 'SELL' : 'FAUX SETUP';
+      addToast(`✅ ${libelleClasse} enregistré (${bougiesOHLC.length} bougies OHLC)`, 'success');
     } catch (err) {
       console.error('❌ [Workspace] Erreur capture IA :', err);
       addToast("Erreur lors de la capture de l'échantillon IA", 'error');
@@ -375,6 +429,10 @@ export function BacktestWorkspace() {
       setCapturantIA(false);
     }
   };
+
+  // Référence toujours à jour pour les raccourcis clavier sans re-souscription
+  const capturerSetupIARef = useRef(capturerSetupIA);
+  capturerSetupIARef.current = capturerSetupIA;
 
   // Gère l'affichage du menu déroulant de capture d'écran
   const [menuCaptureOuvert, setMenuCaptureOuvert] = useState(false);
@@ -624,6 +682,14 @@ export function BacktestWorkspace() {
         tfHTF: testeurVisuelBot.timeframeHTF,
         tfLTF: testeurVisuelBot.timeframeLTF,
         filtreOB: testeurVisuelBot.filtreZoneOB,
+        modeEntree: testeurVisuelBot.modeEntreeFractal || 'CONFIRMATION_DOJI_LTF',
+        plageHTF: testeurVisuelBot.plageRechercheHTF || 'PLAGE_RANGE_DOJI',
+        tfOB: testeurVisuelBot.timeframeOB || testeurVisuelBot.timeframeLTF,
+        tfConf: testeurVisuelBot.timeframeConfirmation || testeurVisuelBot.timeframeLTF,
+        nivOB: testeurVisuelBot.niveauEntreeOB || 'BORD_EXTERNE',
+        porteeOB: testeurVisuelBot.porteeDetectionOB || 'AVANT_CONFIRMATION_HTF',
+        rangMinOB: testeurVisuelBot.rangMinOB ?? 2,
+        maxTent: testeurVisuelBot.maxTentativesParSetupHTF ?? 4,
         cap: testeurVisuelBot.capitalInitial,
         risque: testeurVisuelBot.risquePourcent,
         params: testeurVisuelBot.parametresSMC,
@@ -646,6 +712,14 @@ export function BacktestWorkspace() {
         actif: testeurVisuelBot.modeFractal,
         timeframeHTF: testeurVisuelBot.timeframeHTF,
         timeframeLTF: testeurVisuelBot.timeframeLTF,
+        timeframeOB: testeurVisuelBot.timeframeOB,
+        timeframeConfirmation: testeurVisuelBot.timeframeConfirmation,
+        modeEntreeFractal: testeurVisuelBot.modeEntreeFractal,
+        plageRechercheHTF: testeurVisuelBot.plageRechercheHTF,
+        niveauEntreeOB: testeurVisuelBot.niveauEntreeOB,
+        porteeDetectionOB: testeurVisuelBot.porteeDetectionOB,
+        rangMinOB: testeurVisuelBot.rangMinOB,
+        maxTentativesParSetupHTF: testeurVisuelBot.maxTentativesParSetupHTF,
         filtreZoneOB: testeurVisuelBot.filtreZoneOB,
       },
       parametresSMC: testeurVisuelBot.parametresSMC,
@@ -1241,15 +1315,36 @@ export function BacktestWorkspace() {
   // ─── Raccourcis clavier ─────────────────────────────────────────────────────
   useEffect(() => {
     const gererTouche = (e: KeyboardEvent) => {
-      // Espace : basculer Play/Pause (ne pas intercepter si focus sur input)
-      if (e.code === 'Space' && document.activeElement?.tagName !== 'INPUT') {
+      const baliseActive = document.activeElement?.tagName;
+      const dansChampSaisie = baliseActive === 'INPUT' || baliseActive === 'TEXTAREA' || baliseActive === 'SELECT';
+
+      // Espace : basculer Play/Pause (ne pas intercepter dans les champs de saisie)
+      if (e.code === 'Space' && !dansChampSaisie) {
         e.preventDefault();
         setEstEnLecture(!estEnLecture);
       }
       // Flèche droite : avancer d'une bougie
-      if (e.code === 'ArrowRight') {
+      if (e.code === 'ArrowRight' && !dansChampSaisie) {
         e.preventDefault();
         avancerBougie();
+      }
+      // Flèche gauche : reculer d'une bougie
+      if (e.code === 'ArrowLeft' && !dansChampSaisie) {
+        e.preventDefault();
+        reculerBougie();
+      }
+      // Raccourcis Mode Studio IA (identiques à MT5 : Haut=BUY, Bas=SELL, N=FAUX)
+      if (modeStudioIA && !capturantIA && !dansChampSaisie) {
+        if (e.code === 'ArrowUp') {
+          e.preventDefault();
+          capturerSetupIARef.current('buy_setup');
+        } else if (e.code === 'ArrowDown') {
+          e.preventDefault();
+          capturerSetupIARef.current('sell_setup');
+        } else if (e.code === 'KeyN') {
+          e.preventDefault();
+          capturerSetupIARef.current('no_setup');
+        }
       }
       // Échap : quitter plein écran et revenir au curseur
       if (e.code === 'Escape') {
@@ -1261,7 +1356,7 @@ export function BacktestWorkspace() {
     };
     window.addEventListener('keydown', gererTouche);
     return () => window.removeEventListener('keydown', gererTouche);
-  }, [estEnLecture, avancerBougie, setEstEnLecture, estPleinEcran, basculerPleinEcran]);
+  }, [estEnLecture, avancerBougie, reculerBougie, setEstEnLecture, estPleinEcran, basculerPleinEcran, modeStudioIA, capturantIA]);
 
   // ─── Importation CSV (Supporte la sélection multiple .csv et .csv.gz) ──────
   const gererCsv = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2206,7 +2301,7 @@ export function BacktestWorkspace() {
 
               {/* Boutons rapides pour les échelles les plus courantes */}
               <div className="flex items-center gap-1">
-                {[60, 100, 150, 200, 300, 500].map((nb) => (
+                {[60, 80, 100, 150, 200, 300].map((nb) => (
                   <button
                     key={nb}
                     onClick={() => {
@@ -2303,37 +2398,48 @@ export function BacktestWorkspace() {
           </div>
 
           <div className="flex items-center gap-2">
-            {/* Bouton de capture positive */}
+            {/* Bouton de capture BUY (↑) */}
             <button
-              onClick={() => capturerSetupIA('positif')}
+              onClick={() => capturerSetupIA('buy_setup')}
               disabled={capturantIA}
               className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold rounded-lg shadow-md flex items-center gap-1.5 transition-all disabled:opacity-50 whitespace-nowrap"
-              title="Capture le setup actuel (Clean + Annoté + Coordonnées YOLO)"
+              title="Enregistre les 80 dernières bougies OHLC + capture en tant que SETUP ACHAT (Raccourci : Flèche Haut ↑)"
             >
               {capturantIA ? (
                 <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin" />
               ) : (
-                '📸'
+                '🟢'
               )}
-              <span>Capturer Setup (Positif)</span>
+              <span>BUY (↑)</span>
             </button>
 
-            {/* Bouton de capture négative (faux signal) */}
+            {/* Bouton de capture SELL (↓) */}
             <button
-              onClick={() => capturerSetupIA('negatif')}
+              onClick={() => capturerSetupIA('sell_setup')}
+              disabled={capturantIA}
+              className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 text-white font-semibold rounded-lg shadow-md flex items-center gap-1.5 transition-all disabled:opacity-50 whitespace-nowrap"
+              title="Enregistre les 80 dernières bougies OHLC + capture en tant que SETUP VENTE (Raccourci : Flèche Bas ↓)"
+            >
+              <span>🔴</span>
+              <span>SELL (↓)</span>
+            </button>
+
+            {/* Bouton de capture négative (faux signal / piège) */}
+            <button
+              onClick={() => capturerSetupIA('no_setup')}
               disabled={capturantIA}
               className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 font-semibold rounded-lg shadow-sm flex items-center gap-1.5 transition-all disabled:opacity-50 whitespace-nowrap"
-              title="Capture la fenêtre actuelle comme échantillon négatif pour éviter les faux positifs"
+              title="Enregistre cette fenêtre comme faux signal / piège à éviter (Raccourci : touche N)"
             >
-              <span>🚫</span>
-              <span>Faux Signal (Négatif)</span>
+              <span>⚪</span>
+              <span>FAUX (N)</span>
             </button>
 
             {/* Bouton pour ouvrir la modale de gestion du Dataset */}
             <button
               onClick={() => setModalAIDatasetOuverte(true)}
               className="px-3 py-1.5 bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/40 font-semibold rounded-lg flex items-center gap-1.5 transition-all whitespace-nowrap"
-              title="Voir les images collectées, vérifier les labels et exporter le dataset"
+              title="Voir les échantillons collectés et exporter en .JSONL (OHLC) ou .ZIP"
             >
               <span>📂</span>
               <span>Dataset ({nbEchantillonsIA})</span>

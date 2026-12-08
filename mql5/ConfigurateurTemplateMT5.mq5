@@ -1,41 +1,44 @@
 //+------------------------------------------------------------------+
 //|                                   ConfigurateurTemplateMT5.mq5   |
-//|             Script de configuration et sauvegarde de Template     |
+//|         Script de création du Template Style TradingView         |
 //|                         Projet TradeLog                          |
 //+------------------------------------------------------------------+
 #property copyright "TradeLog"
 #property link      "https://tradelog.local"
-#property version   "1.01"
+#property version   "2.00"
 #property script_show_inputs
 
-// ─── Paramètres configurables à l'exécution du script ─────────────
-input group "─── Paramètres du Template TradeLog ───"
-input string InpNomFichierTemplate   = "TradeLog.tpl"; // Nom du template à sauvegarder dans MT5
-input int    InpNiveauZoom           = 3;              // Niveau de zoom standardisé (1 à 5)
-input bool   InpActiverDecalage      = true;           // Décaler le graphique par rapport au bord droit
-input double InpPourcentDecalage     = 12.0;           // Taille du décalage (en %)
-input bool   InpSupprimerIndicateurs = true;           // Retirer TOUS les indicateurs (Graphique 100% nu)
+// ─── Paramètres de sortie ─────────────────────────────────────────
+input group "─── Templates TradingView à Générer ───"
+input string InpNomTemplateIA           = "TradingView_IA.tpl";      // Template IA 100% nu (sans échelles, sans décalage)
+input bool   InpCreerAussiTemplateConfort = true;                    // Créer aussi un 2ème template avec échelles pour l'œil humain ?
+input string InpNomTemplateConfort      = "TradingView_Confort.tpl"; // Template Confort pour ton analyse manuelle sur MT5
 
-input group "─── Couleurs et Visuel (Strictement identiques à l'Application) ───"
-input color  InpCouleurFond          = C'19,23,34';     // Fond sombre (#131722) identique à l'application
-input color  InpCouleurTexte         = clrWhite;        // Couleur des prix et échelles
-input color  InpCouleurHausse        = C'38,166,154';   // Bougies haussières (#26a69a) identiques à l'application
-input color  InpCouleurBaisse        = C'239,83,80';    // Bougies baissières (#ef5350) identiques à l'application
-input bool   InpAfficherGrille       = false;           // Grille désactivée (fond 100% propre pour l'IA)
+input group "─── Standard Visuel IA (Ne pas modifier pour la cohérence) ───"
+input int    InpNiveauZoom              = 3;                         // Zoom fixe (3 = 8 pixels par bougie)
+input bool   InpMasquerEchellesIA       = true;                      // Masquer prix/dates sur TradingView_IA (empêche l'IA de mémoriser les dates/prix)
+input bool   InpSupprimerIndicateurs    = true;                      // Retirer TOUS les indicateurs et sous-fenêtres
+
+input group "─── Palette TradingView Exacte (Dark Mode) ───"
+input color  InpCouleurFond             = C'19,23,34';                // Fond TradingView sombre (#131722)
+input color  InpCouleurTexte            = C'120,123,134';            // Texte et axes discrets (#787b86)
+input color  InpCouleurHausse           = C'38,166,154';             // Bougies haussières TradingView (#26a69a)
+input color  InpCouleurBaisse           = C'239,83,80';              // Bougies baissières TradingView (#ef5350)
+input color  InpCouleurLigne            = C'42,46,57';               // Couleur neutre (#2a2e39)
+input bool   InpAfficherGrille          = false;                     // Pas de grille pour une lecture claire
 
 /**
  * Supprime absolument tous les indicateurs techniques et sous-fenêtres du graphique
- * pour garantir un affichage 100% "Price Action pur" (bougies nues sans aucun indicateur).
- * 
+ * pour garantir un affichage 100% "Price Action pur" (bougies nues).
+ *
  * Exemple :
  * SupprimerTousLesIndicateurs(ChartID());
  */
 void SupprimerTousLesIndicateurs(long chart_id)
 {
-   // Nombre total de sous-fenêtres sur le graphique (0 = graphique principal, 1, 2... = sous-fenêtres)
    int totalFenetres = (int)ChartGetInteger(chart_id, CHART_WINDOWS_TOTAL);
-   
-   // Parcours de toutes les fenêtres de la dernière à la première
+
+   // Parcours de la dernière sous-fenêtre vers le graphique principal (0)
    for(int w = totalFenetres - 1; w >= 0; w--)
    {
       int totalIndicateurs = ChartIndicatorsTotal(chart_id, w);
@@ -45,10 +48,67 @@ void SupprimerTousLesIndicateurs(long chart_id)
          if(nomIndicateur != "")
          {
             ChartIndicatorDelete(chart_id, w, nomIndicateur);
-            PrintFormat("🧹 [Nettoyage] Indicateur retiré du template : '%s' (fenêtre %d)", nomIndicateur, w);
+            PrintFormat("🧹 [Nettoyage] Indicateur retiré : '%s' (fenêtre %d)", nomIndicateur, w);
          }
       }
    }
+}
+
+/**
+ * Applique toute la charte graphique sombre TradingView sur le graphique donné.
+ *
+ * Exemple :
+ * AppliquerStyleTradingView(ChartID(), false);
+ */
+void AppliquerStyleTradingView(long chart_id, bool modeConfortHumain)
+{
+   // 1️⃣ Masquage de tous les éléments parasites MT5
+   ChartSetInteger(chart_id, CHART_SHOW_GRID, InpAfficherGrille);
+   ChartSetInteger(chart_id, CHART_SHOW_VOLUMES, CHART_VOLUME_HIDE);
+   ChartSetInteger(chart_id, CHART_SHOW_PERIOD_SEP, false);
+   ChartSetInteger(chart_id, CHART_SHOW_OHLC, false);
+   ChartSetInteger(chart_id, CHART_SHOW_ONE_CLICK, false);
+   ChartSetInteger(chart_id, CHART_SHOW_ASK_LINE, false);
+   ChartSetInteger(chart_id, CHART_SHOW_BID_LINE, false);
+   ChartSetInteger(chart_id, CHART_SHOW_TRADE_LEVELS, false);
+   ChartSetInteger(chart_id, CHART_SHOW_OBJECT_DESCR, false);
+
+   // 2️⃣ Mode bougies japonaises et zoom fixe
+   ChartSetInteger(chart_id, CHART_MODE, CHART_CANDLES);
+   ChartSetInteger(chart_id, CHART_SCALE, InpNiveauZoom);
+   ChartSetInteger(chart_id, CHART_SCALEFIX, false);
+
+   // 3️⃣ Palette de couleurs exacte TradingView Dark (#131722 / #26a69a / #ef5350)
+   ChartSetInteger(chart_id, CHART_COLOR_BACKGROUND, InpCouleurFond);
+   ChartSetInteger(chart_id, CHART_COLOR_FOREGROUND, InpCouleurTexte);
+   ChartSetInteger(chart_id, CHART_COLOR_GRID, InpCouleurLigne);
+   ChartSetInteger(chart_id, CHART_COLOR_CHART_UP, InpCouleurHausse);
+   ChartSetInteger(chart_id, CHART_COLOR_CHART_DOWN, InpCouleurBaisse);
+   ChartSetInteger(chart_id, CHART_COLOR_CANDLE_BULL, InpCouleurHausse);
+   ChartSetInteger(chart_id, CHART_COLOR_CANDLE_BEAR, InpCouleurBaisse);
+   ChartSetInteger(chart_id, CHART_COLOR_CHART_LINE, InpCouleurLigne);
+
+   // 4️⃣ Réglage spécifique IA vs Confort Humain
+   if(modeConfortHumain)
+   {
+      // Pour l'œil humain : échelles visibles, marge à droite et suivi du prix actif
+      ChartSetInteger(chart_id, CHART_SHOW_PRICE_SCALE, true);
+      ChartSetInteger(chart_id, CHART_SHOW_DATE_SCALE, true);
+      ChartSetInteger(chart_id, CHART_SHIFT, true);
+      ChartSetDouble(chart_id, CHART_SHIFT_SIZE, 12.0);
+      ChartSetInteger(chart_id, CHART_AUTOSCROLL, true);
+   }
+   else
+   {
+      // Pour l'IA : aucune marge vide à droite (la dernière bougie est au bord droit),
+      // autoscroll off pour les captures historiques, et échelles masquées si demandé
+      ChartSetInteger(chart_id, CHART_SHOW_PRICE_SCALE, !InpMasquerEchellesIA);
+      ChartSetInteger(chart_id, CHART_SHOW_DATE_SCALE, !InpMasquerEchellesIA);
+      ChartSetInteger(chart_id, CHART_SHIFT, false);
+      ChartSetInteger(chart_id, CHART_AUTOSCROLL, false);
+   }
+
+   ChartRedraw(chart_id);
 }
 
 /**
@@ -57,66 +117,52 @@ void SupprimerTousLesIndicateurs(long chart_id)
 void OnStart()
 {
    long chart_id = ChartID();
-   Print("🎨 [TradeLog] Configuration du graphique épuré en cours...");
+   Print("🎨 [TradeLog] Création du template style TradingView en cours...");
 
-   // 1️⃣ Retrait de tous les indicateurs techniques pour avoir un graphique 100% nu
+   // 1️⃣ Nettoyage complet du graphique
    if(InpSupprimerIndicateurs)
    {
       SupprimerTousLesIndicateurs(chart_id);
    }
-
-   // 2️⃣ Suppression de tous les objets graphiques résiduels
    ObjectsDeleteAll(chart_id, 0, -1);
 
-   // 3️⃣ Masquage des éléments parasites (grille, séparateurs, boutons, volumes)
-   ChartSetInteger(chart_id, CHART_SHOW_GRID, InpAfficherGrille);
-   ChartSetInteger(chart_id, CHART_SHOW_VOLUMES, CHART_VOLUME_HIDE); // Désactive totalement l'indicateur de volume
-   ChartSetInteger(chart_id, CHART_SHOW_PERIOD_SEP, false);
-   ChartSetInteger(chart_id, CHART_SHOW_OHLC, false);
-   ChartSetInteger(chart_id, CHART_SHOW_ONE_CLICK, false);
-   ChartSetInteger(chart_id, CHART_SHOW_ASK_LINE, false);
-   ChartSetInteger(chart_id, CHART_SHOW_BID_LINE, false);
-   ChartSetInteger(chart_id, CHART_AUTOSCROLL, true);
-   
-   // 4️⃣ Positionnement et décalage du bord droit
-   ChartSetInteger(chart_id, CHART_SHIFT, InpActiverDecalage);
-   if(InpActiverDecalage)
+   // 2️⃣ Création et sauvegarde du template IA (strict et épuré)
+   AppliquerStyleTradingView(chart_id, false);
+   Sleep(150);
+
+   bool iaOk = ChartSaveTemplate(chart_id, InpNomTemplateIA);
+   if(iaOk)
    {
-      ChartSetDouble(chart_id, CHART_SHIFT_SIZE, InpPourcentDecalage);
-   }
-
-   // 5️⃣ Type d'affichage : Bougies japonaises pures et zoom
-   ChartSetInteger(chart_id, CHART_MODE, CHART_CANDLES);
-   ChartSetInteger(chart_id, CHART_SCALE, InpNiveauZoom);
-
-   // 6️⃣ Application de la palette de couleurs propre TradeLog
-   ChartSetInteger(chart_id, CHART_COLOR_BACKGROUND, InpCouleurFond);
-   ChartSetInteger(chart_id, CHART_COLOR_FOREGROUND, InpCouleurTexte);
-   ChartSetInteger(chart_id, CHART_COLOR_CHART_UP, InpCouleurHausse);
-   ChartSetInteger(chart_id, CHART_COLOR_CHART_DOWN, InpCouleurBaisse);
-   ChartSetInteger(chart_id, CHART_COLOR_CANDLE_BULL, InpCouleurHausse);
-   ChartSetInteger(chart_id, CHART_COLOR_CANDLE_BEAR, InpCouleurBaisse);
-   ChartSetInteger(chart_id, CHART_COLOR_CHART_LINE, clrSilver);
-
-   // 7️⃣ Rafraîchissement visuel immédiat
-   ChartRedraw(chart_id);
-
-   // 8️⃣ Sauvegarde du template propre dans le répertoire des templates MT5
-   bool sauvegardeOk = ChartSaveTemplate(chart_id, InpNomFichierTemplate);
-   if(sauvegardeOk)
-   {
-      PrintFormat("✅ [TradeLog] Template nu '%s' (sans aucun indicateur) sauvegardé avec succès !", InpNomFichierTemplate);
-      MessageBox(
-         "Le template graphique 100% nu (sans aucun indicateur, sans volume) a été enregistré sous :\n\n" +
-         InpNomFichierTemplate + "\n\n" +
-         "Vos graphiques et captures seront parfaitement épurés !",
-         "TradeLog - Template 100% Price Action",
-         MB_OK | MB_ICONINFORMATION
-      );
+      PrintFormat("✅ [TradeLog] Template IA '%s' sauvegardé avec succès.", InpNomTemplateIA);
    }
    else
    {
-      PrintFormat("❌ [TradeLog] Erreur lors de l'enregistrement du template '%s'.", InpNomFichierTemplate);
+      PrintFormat("❌ [TradeLog] Erreur lors de l'enregistrement du template '%s'.", InpNomTemplateIA);
+   }
+
+   // 3️⃣ Création optionnelle du template Confort pour tes graphiques d'analyse manuelle
+   bool confortOk = false;
+   if(InpCreerAussiTemplateConfort)
+   {
+      AppliquerStyleTradingView(chart_id, true);
+      Sleep(150);
+      confortOk = ChartSaveTemplate(chart_id, InpNomTemplateConfort);
+      if(confortOk)
+      {
+         PrintFormat("✅ [TradeLog] Template Confort '%s' sauvegardé avec succès.", InpNomTemplateConfort);
+      }
+   }
+
+   // 4️⃣ Confirmation claire à l'utilisateur
+   if(iaOk)
+   {
+      string msg = "✅ Template IA créé :\n• " + InpNomTemplateIA + " (100% bougies TradingView pour l'entraînement et le live)\n";
+      if(confortOk)
+      {
+         msg += "\n✅ Template Confort créé :\n• " + InpNomTemplateConfort + " (avec échelles prix/dates et marge à droite pour ton suivi)\n";
+      }
+      msg += "\nTu peux maintenant lancer le script 'GenerateurCapturesMT5' !";
+      MessageBox(msg, "TradeLog - Style TradingView prêt", MB_OK | MB_ICONINFORMATION);
    }
 }
 //+------------------------------------------------------------------+

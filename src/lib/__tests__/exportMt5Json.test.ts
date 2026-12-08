@@ -64,6 +64,30 @@ describe('exportMt5Json - Exportation des trades pour MetaTrader 5', () => {
     expect(item.timestamp_unix).toBeGreaterThan(0);
   });
 
+  it('normalise les timeframes inversés comme 4H, 1D et 30M vers le format MT5', () => {
+    const tfVariantes: Array<{ entree: string; attendu: string }> = [
+      { entree: '4H', attendu: 'H4' },
+      { entree: '1D', attendu: 'D1' },
+      { entree: '30m', attendu: 'M30' },
+      { entree: '1h', attendu: 'H1' },
+      { entree: '1W', attendu: 'W1' },
+    ];
+
+    for (const cas of tfVariantes) {
+      const tradeTest: TradeWithSteps = {
+        ...tradeExemple,
+        steps: [
+          {
+            ...tradeExemple.steps![0],
+            timeframe: cas.entree,
+          },
+        ],
+      };
+      const resultat = convertirTradesPourMT5([tradeTest]);
+      expect(resultat[0].timeframe).toBe(cas.attendu);
+    }
+  });
+
   it('lève une erreur si la liste des trades est vide lors du téléchargement', async () => {
     await expect(exporterTradesPourMT5Json([])).rejects.toThrow('Aucun trade disponible à exporter.');
   });

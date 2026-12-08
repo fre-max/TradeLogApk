@@ -46,22 +46,44 @@ function standardiserSymbole(paire: string): string {
 }
 
 /**
- * Nettoie et standardise l'unité de temps pour MT5 (ex: "5m" ou "5" -> "M5").
+ * Nettoie et standardise l'unité de temps pour MT5 (ex: "5m", "4H" ou "60" -> "M5", "H4", "H1").
+ *
+ * Exemple :
+ * standardiserTimeframe('4H') -> 'H4'
+ * standardiserTimeframe('1D') -> 'D1'
  */
 function standardiserTimeframe(tf?: string | null): string {
   if (!tf) return 'M5';
   const tfMaj = tf.trim().toUpperCase();
-  if (tfMaj.startsWith('M') || tfMaj.startsWith('H') || tfMaj.startsWith('D')) {
+
+  // Table de correspondance uniforme pour les formats chiffrés ou inversés (TradingView / Backtest)
+  const correspondances: Record<string, string> = {
+    '1': 'M1',
+    '5': 'M5',
+    '15': 'M15',
+    '30': 'M30',
+    '60': 'H1',
+    '240': 'H4',
+    '1440': 'D1',
+    '1M': 'M1',
+    '5M': 'M5',
+    '15M': 'M15',
+    '30M': 'M30',
+    '1H': 'H1',
+    '4H': 'H4',
+    '1D': 'D1',
+    '1W': 'W1',
+  };
+
+  if (correspondances[tfMaj]) {
+    return correspondances[tfMaj];
+  }
+
+  // Format déjà standard MT5 (M1, M5, H1, H4, D1, W1...)
+  if (tfMaj.startsWith('M') || tfMaj.startsWith('H') || tfMaj.startsWith('D') || tfMaj.startsWith('W')) {
     return tfMaj;
   }
-  // Si c'est un simple chiffre (ex: "5" -> "M5", "60" -> "H1")
-  if (tfMaj === '1') return 'M1';
-  if (tfMaj === '5') return 'M5';
-  if (tfMaj === '15') return 'M15';
-  if (tfMaj === '30') return 'M30';
-  if (tfMaj === '60') return 'H1';
-  if (tfMaj === '240') return 'H4';
-  if (tfMaj === '1440') return 'D1';
+
   return tfMaj;
 }
 

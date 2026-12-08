@@ -2,11 +2,22 @@ import React, { useState, useMemo } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useBacktestStore } from '@/store/backtestStore';
 import { useBotJournalStore, type SessionBacktestBot } from '@/store/botJournalStore';
-import { executerSimulationOrchestrateurSMC } from '@/lib/bot/simulateurOrchestrateurSMC';
+import {
+  executerSimulationOrchestrateurSMC,
+  executerTournoiVariantesFractales,
+} from '@/lib/bot/simulateurOrchestrateurSMC';
 import { useUIStore } from '@/store';
 import { useLocalDatabase } from '@/store/useLocalDatabase';
 import { cn } from '@/lib/utils';
-import type { TradeBotSimule } from '@/types/bot';
+import type {
+  TradeBotSimule,
+  ModeEntreeFractal,
+  PlageRechercheHTF,
+  NiveauEntreeOB,
+  PorteeDetectionOB,
+  ResultatVarianteTournoi,
+  StatLigneCategorieOB,
+} from '@/types/bot';
 import type { TypeChevauchementUOP } from '@/lib/bot/modules/03_tp_uop/unmitigatedOverlapProfile';
 import {
   chargerBougiesM1,
@@ -100,13 +111,26 @@ export function BotBacktestWorkspace() {
   const [capitalInitial, setCapitalInitial] = useState<number>(10000);
   const [risquePourcent, setRisquePourcent] = useState<number>(1.0);
 
-  // ─── 🔬 Mode Fractal Multi-Timeframe (Setup LTF à l'intérieur de la plage du Setup HTF) ───
+  // ─── 🔬 Mode Fractal Multi-Timeframe (Architecture Modulaire 3 Couches) ───
   const [activerModeFractal, setActiverModeFractal] = useState<boolean>(false);
   const [timeframeHTFFractal, setTimeframeHTFFractal] = useState<string>('4h');
-  const [timeframeLTFFractal, setTimeframeLTFFractal] = useState<string>('15m');
+  const [modeEntreeFractal, setModeEntreeFractal] =
+    useState<ModeEntreeFractal>('DIRECT_OB_CASCADE');
+  const [plageRechercheHTF, setPlageRechercheHTF] =
+    useState<PlageRechercheHTF>('SL_VERS_CLOTURE_B2');
+  const [timeframeOBFractal, setTimeframeOBFractal] = useState<string>('15m');
+  const [timeframeConfirmationFractal, setTimeframeConfirmationFractal] = useState<string>('15m');
+  const [niveauEntreeOBFractal, setNiveauEntreeOBFractal] =
+    useState<NiveauEntreeOB>('BORD_EXTERNE');
+  const [porteeDetectionOBFractal, setPorteeDetectionOBFractal] =
+    useState<PorteeDetectionOB>('AVANT_CONFIRMATION_HTF');
+  const [rangMinOBFractal, setRangMinOBFractal] = useState<number>(2);
+  const [maxTentativesFractal, setMaxTentativesFractal] = useState<number>(4);
   const [filtreZoneOBFractal, setFiltreZoneOBFractal] = useState<
     'TOUTE_LA_PLAGE' | 'TOUT_OB_PROTEGE' | 'DERNIER_OB_UNIQUEMENT'
   >('TOUTE_LA_PLAGE');
+  const [resultatsTournoi, setResultatsTournoi] = useState<ResultatVarianteTournoi[] | null>(null);
+  const [enTournoi, setEnTournoi] = useState<boolean>(false);
   
   // ─── Réglages de Fréquence des Setups SMC (Répond à la rareté des positions) ───
   const [modeFrequence, setModeFrequence] = useState<'DYNAMIQUE' | 'EQUILIBRE' | 'STRICT' | 'PERSONNALISE'>('DYNAMIQUE');
@@ -142,7 +166,7 @@ export function BotBacktestWorkspace() {
   // ─── Filtre et recherche dans le tableau des trades ─────────────────────
   const [filtreResultat, setFiltreResultat] = useState<'tous' | 'win' | 'loss' | 'breakeven'>('tous');
   const [rechercheTrade, setRechercheTrade] = useState<string>('');
-  const [ongletVue, setOngletVue] = useState<'journal' | 'equity' | 'historique'>('journal');
+  const [ongletVue, setOngletVue] = useState<'journal' | 'equity' | 'historique' | 'analytics'>('journal');
   const [tradeSelectionne, setTradeSelectionne] = useState<TradeBotSimule | null>(null);
 
   // ─── Action : Chargement des données de marché autonome (Multi-Années supporté) ───
@@ -190,6 +214,41 @@ export function BotBacktestWorkspace() {
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // UT LTF effective selon le mode d'entrée choisi
+  const tfExecutionFractal =
+    modeEntreeFractal === 'CONFIRMATION_DOJI_LTF'
+      ? timeframeConfirmationFractal
+      : timeframeOBFractal;
+
+  // Paramètres SMC communs réutilisés entre simulation, tournoi et testeur visuel
+  const construireParametresSMC = () => ({
+    palierTPVise,
+    typeChevauchementUOP: typeChevauchement,
+    scoreMinimumShved: scoreShvedMin,
+    exigerAutorouteUOP: exigerAutoroute,
+    minTauxChevauchementAutoroute: seuilAutoroute,
+    activerFiltrePlageTP,
+    exigerDebutEtFinDansPlage: false,
+    maxLookbackBars: donneesCompletes.length,
+    plageRechercheHTF,
+  });
+
+  // Options complètes du Mode Fractal
+  const construireOptionsModeFractal = () => ({
+    actif: activerModeFractal,
+    timeframeHTF: timeframeHTFFractal,
+    timeframeLTF: tfExecutionFractal,
+    timeframeOB: timeframeOBFractal,
+    timeframeConfirmation: timeframeConfirmationFractal,
+    modeEntreeFractal,
+    plageRechercheHTF,
+    niveauEntreeOB: niveauEntreeOBFractal,
+    porteeDetectionOB: porteeDetectionOBFractal,
+    rangMinOB: rangMinOBFractal,
+    maxTentativesParSetupHTF: maxTentativesFractal,
+    filtreZoneOB: filtreZoneOBFractal,
+  });
+
   // ─── Action : Lancement de la simulation du Bot ──────────────────────────
   const lancerSimulation = () => {
     if (!donneesCompletes || donneesCompletes.length < 30) {
@@ -203,9 +262,8 @@ export function BotBacktestWorkspace() {
     setEnSimulation(true);
 
     try {
-      // 1. Exécution du moteur de simulation batch avec donneesM1 et filtres calibrés
       const tfSession = activerModeFractal
-        ? `${timeframeHTFFractal.toUpperCase()}➔${timeframeLTFFractal.toUpperCase()}`
+        ? `${timeframeHTFFractal.toUpperCase()}➔${tfExecutionFractal.toUpperCase()}`
         : timeframeActuel;
 
       const rapport = executerSimulationOrchestrateurSMC(donneesCompletes, {
@@ -214,38 +272,69 @@ export function BotBacktestWorkspace() {
         paire: paireActuelle,
         timeframe: timeframeActuel,
         donneesM1: donneesM1 && donneesM1.length > 0 ? donneesM1 : donneesCompletes,
-        modeFractal: {
-          actif: activerModeFractal,
-          timeframeHTF: timeframeHTFFractal,
-          timeframeLTF: timeframeLTFFractal,
-          filtreZoneOB: filtreZoneOBFractal,
-        },
-        parametresSMC: {
-          palierTPVise,
-          typeChevauchementUOP: typeChevauchement,
-          scoreMinimumShved: scoreShvedMin,
-          exigerAutorouteUOP: exigerAutoroute,
-          minTauxChevauchementAutoroute: seuilAutoroute,
-          activerFiltrePlageTP,
-          exigerDebutEtFinDansPlage: false, // Intègre les S/R institutionnels majeurs passés
-          maxLookbackBars: donneesCompletes.length, // Couvre toute la durée de la séance
-        },
+        modeFractal: construireOptionsModeFractal(),
+        parametresSMC: construireParametresSMC(),
       });
 
-      // 2. Enregistrement dans le Journal dédié aux bots
       const nouvelleSession = enregistrerRapportSimulation(rapport, paireActuelle, tfSession);
 
       addToast(
         `✅ Simulation terminée : ${nouvelleSession.totalTrades} trades exécutés (Win Rate : ${nouvelleSession.winratePourcentage}%)`,
         'success'
       );
-      setOngletVue('journal');
+      setOngletVue(activerModeFractal ? 'analytics' : 'journal');
     } catch (erreur) {
       console.error('❌ [BotBacktest] Erreur exécution simulation :', erreur);
       addToast('Erreur lors de la simulation du bot.', 'error');
     } finally {
       setEnSimulation(false);
     }
+  };
+
+  // ─── Action : Lancer le Tournoi Comparatif des 6 Variantes Fractales ─────
+  const lancerTournoiVariantes = () => {
+    if (!donneesCompletes || donneesCompletes.length < 30) {
+      addToast('⚠️ Chargez d\'abord les bougies pour comparer les variantes.', 'info');
+      return;
+    }
+
+    setEnTournoi(true);
+    try {
+      const resultats = executerTournoiVariantesFractales(donneesCompletes, {
+        capitalInitial,
+        risquePourcent,
+        paire: paireActuelle,
+        timeframe: timeframeActuel,
+        donneesM1: donneesM1 && donneesM1.length > 0 ? donneesM1 : donneesCompletes,
+        modeFractal: construireOptionsModeFractal(),
+        parametresSMC: construireParametresSMC(),
+      });
+      setResultatsTournoi(resultats);
+      setOngletVue('analytics');
+      addToast(
+        `🏆 Tournoi terminé : ${resultats.length} variantes comparées sur ${timeframeHTFFractal.toUpperCase()} !`,
+        'success'
+      );
+    } catch (erreur) {
+      console.error('❌ [BotBacktest] Erreur tournoi variantes :', erreur);
+      addToast('Erreur lors du calcul du tournoi comparatif.', 'error');
+    } finally {
+      setEnTournoi(false);
+    }
+  };
+
+  // Applique en 1 clic une variante du Tournoi dans la configuration active
+  const appliquerVarianteTournoi = (v: ResultatVarianteTournoi) => {
+    if (v.modeEntree === 'HTF_PUR') {
+      setActiverModeFractal(false);
+      addToast(`✅ Configuration basculée sur ${v.nom}.`, 'info');
+      return;
+    }
+    setActiverModeFractal(true);
+    setModeEntreeFractal(v.modeEntree);
+    if (v.filtreZoneOB) setFiltreZoneOBFractal(v.filtreZoneOB);
+    if (v.rangMinOB) setRangMinOBFractal(v.rangMinOB);
+    addToast(`✅ Variante "${v.nom}" appliquée !`, 'success');
   };
 
   // ─── Action : Lancer le Testeur de Stratégie Visuel (Style MT5) ──────────
@@ -258,28 +347,28 @@ export function BotBacktestWorkspace() {
       return;
     }
 
-    const tfInitialGraphique = activerModeFractal ? timeframeLTFFractal : timeframeChoisi;
+    const tfInitialGraphique = activerModeFractal ? tfExecutionFractal : timeframeChoisi;
     setTimeframeSauvegarde(tfInitialGraphique);
 
     demarrerTesteurVisuelBot({
       actif: true,
       modeFractal: activerModeFractal,
       timeframeHTF: timeframeHTFFractal,
-      timeframeLTF: timeframeLTFFractal,
+      timeframeLTF: tfExecutionFractal,
+      timeframeOB: timeframeOBFractal,
+      timeframeConfirmation: timeframeConfirmationFractal,
+      modeEntreeFractal,
+      plageRechercheHTF,
+      niveauEntreeOB: niveauEntreeOBFractal,
+      porteeDetectionOB: porteeDetectionOBFractal,
+      rangMinOB: rangMinOBFractal,
+      maxTentativesParSetupHTF: maxTentativesFractal,
       filtreZoneOB: filtreZoneOBFractal,
       capitalInitial,
       risquePourcent,
       pauseAutoSurSetupHTF: false,
       pauseAutoSurTradeLTF: false,
-      parametresSMC: {
-        palierTPVise,
-        typeChevauchementUOP: typeChevauchement,
-        scoreMinimumShved: scoreShvedMin,
-        exigerAutorouteUOP: exigerAutoroute,
-        minTauxChevauchementAutoroute: seuilAutoroute,
-        activerFiltrePlageTP,
-        exigerDebutEtFinDansPlage: false,
-      },
+      parametresSMC: construireParametresSMC(),
     });
 
     // Positionner le Replay vers le début (bougie 80) pour voir défiler les bougies comme sur MT5
@@ -288,7 +377,7 @@ export function BotBacktestWorkspace() {
     setEstEnLecture(true);
 
     addToast(
-      `🎬 Testeur Visuel MT5 démarré (${activerModeFractal ? `Fractal ${timeframeHTFFractal.toUpperCase()} ➔ ${timeframeLTFFractal.toUpperCase()}` : tfInitialGraphique.toUpperCase()}) ! Basculez librement entre H4 et M15 pendant le défilement.`,
+      `🎬 Testeur Visuel MT5 démarré (${activerModeFractal ? `Fractal ${timeframeHTFFractal.toUpperCase()} ➔ ${tfExecutionFractal.toUpperCase()}` : tfInitialGraphique.toUpperCase()}) ! Basculez librement d'UT pendant le défilement.`,
       'success'
     );
     setSearchParams({ mode: 'manuel' });
@@ -691,64 +780,206 @@ export function BotBacktestWorkspace() {
           </div>
 
           {activerModeFractal && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-purple-500/30 text-xs">
-              {/* 1. Timeframe Maître HTF */}
-              <div className="space-y-1">
-                <label className="text-[11px] font-semibold text-purple-300 uppercase">
-                  1️⃣ Timeframe Maître (HTF — Grand TP & Plage)
-                </label>
-                <select
-                  value={timeframeHTFFractal}
-                  onChange={(e) => setTimeframeHTFFractal(e.target.value)}
-                  className="w-full bg-bg border border-purple-500/40 rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-purple-400"
-                >
-                  <option value="4h">H4 (4h - Recommandé)</option>
-                  <option value="1h">H1 (1h)</option>
-                  <option value="1d">D1 (1d)</option>
-                  <option value="30m">M30 (30m)</option>
-                </select>
-                <p className="text-[10px] text-txt3">
-                  Calcule le Taux de Chevauchement UOP (10 vagues), les Order Blocks protégés et le Grand TP.
-                </p>
+            <div className="space-y-3 pt-2 border-t border-purple-500/30 text-xs">
+              {/* Rangée 1 : Architecture 3 couches */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {/* 1. Timeframe Maître HTF */}
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-purple-300 uppercase">
+                    1️⃣ Timeframe Maître (HTF — Grand TP)
+                  </label>
+                  <select
+                    value={timeframeHTFFractal}
+                    onChange={(e) => setTimeframeHTFFractal(e.target.value)}
+                    className="w-full bg-bg border border-purple-500/40 rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-purple-400"
+                  >
+                    <option value="4h">H4 (4h - Recommandé)</option>
+                    <option value="1h">H1 (1h)</option>
+                    <option value="1d">D1 (1d)</option>
+                    <option value="30m">M30 (30m)</option>
+                  </select>
+                  <p className="text-[10px] text-txt3">
+                    Valide le Setup Maître (UOP 10 vagues + Doji) et fixe le Grand TP &amp; le SL Maître.
+                  </p>
+                </div>
+
+                {/* 2. Plage de Recherche HTF */}
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-amber-300 uppercase">
+                    2️⃣ Plage de Recherche HTF
+                  </label>
+                  <select
+                    value={plageRechercheHTF}
+                    onChange={(e) => setPlageRechercheHTF(e.target.value as PlageRechercheHTF)}
+                    className="w-full bg-bg border border-amber-500/40 rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-amber-400"
+                  >
+                    <option value="SL_VERS_CLOTURE_B2">
+                      SL HTF ➔ Clôture Bougie 2 (Doji index 0)
+                    </option>
+                    <option value="PLAGE_RANGE_DOJI">
+                      Plage Range Doji (SL ➔ Clôture B2 ± Amplitude)
+                    </option>
+                    <option value="SL_VERS_TP_HTF">
+                      Toute la Plage (SL HTF ➔ Grand TP HTF)
+                    </option>
+                  </select>
+                  <p className="text-[10px] text-txt3">
+                    Délimite exactement où le bot cherche les OB et confirmations LTF.
+                  </p>
+                </div>
+
+                {/* 3. Mode d'Entrée LTF */}
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-emerald-300 uppercase">
+                    3️⃣ Mode d'Entrée LTF
+                  </label>
+                  <select
+                    value={modeEntreeFractal}
+                    onChange={(e) => setModeEntreeFractal(e.target.value as ModeEntreeFractal)}
+                    className="w-full bg-bg border border-emerald-500/40 rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-emerald-400"
+                  >
+                    <option value="DIRECT_OB_CASCADE">
+                      📦 Direct OB en Cascade (#1, #2, #3...)
+                    </option>
+                    <option value="DIRECT_OB_RANG_MIN">
+                      ⏭️ Direct OB à partir du rang #N (Ignorer #1)
+                    </option>
+                    <option value="DIRECT_DERNIER_OB">
+                      🛡️ Direct Dernier OB uniquement (Rempart SL)
+                    </option>
+                    <option value="CONFIRMATION_DOJI_LTF">
+                      🔬 Confirmation Doji + Range LTF
+                    </option>
+                  </select>
+                  <p className="text-[10px] text-txt3">
+                    {modeEntreeFractal === 'CONFIRMATION_DOJI_LTF'
+                      ? 'Attend un Doji + Range 3 bougies sur l\'UT de confirmation choisie.'
+                      : 'Entre directement sur les Order Blocks LTF sans attendre de Doji LTF.'}
+                  </p>
+                </div>
               </div>
 
-              {/* 2. Timeframe Second Setup LTF */}
-              <div className="space-y-1">
-                <label className="text-[11px] font-semibold text-cyan-300 uppercase">
-                  2️⃣ Timeframe Interne (LTF — 2ème Setup & Petit SL)
-                </label>
-                <select
-                  value={timeframeLTFFractal}
-                  onChange={(e) => setTimeframeLTFFractal(e.target.value)}
-                  className="w-full bg-bg border border-cyan-500/40 rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-cyan-400"
-                >
-                  <option value="15m">M15 (15m - Recommandé)</option>
-                  <option value="30m">M30 (30m)</option>
-                  <option value="5m">M5 (5m)</option>
-                  <option value="1m">M1 (1m)</option>
-                </select>
-                <p className="text-[10px] text-txt3">
-                  Détecte notre Doji + Range 3 bougies dans la plage HTF (sans recalculer le chevauchement).
-                </p>
-              </div>
+              {/* Rangée 2 : Paramètres fins modulables */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-purple-500/20">
+                {/* UT des Order Blocks */}
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-sky-300 uppercase">
+                    📦 UT des Order Blocks
+                  </label>
+                  <select
+                    value={timeframeOBFractal}
+                    onChange={(e) => setTimeframeOBFractal(e.target.value)}
+                    className="w-full bg-bg border border-sky-500/40 rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-sky-400"
+                  >
+                    <option value="5m">M5 (5m)</option>
+                    <option value="15m">M15 (15m - Recommandé)</option>
+                    <option value="30m">M30 (30m)</option>
+                    <option value="1h">H1 (1h)</option>
+                  </select>
+                </div>
 
-              {/* 3. Filtre Order Block Classique SMC Protégé */}
-              <div className="space-y-1">
-                <label className="text-[11px] font-semibold text-emerald-300 uppercase">
-                  3️⃣ Zone & Order Blocks Classiques SMC
-                </label>
-                <select
-                  value={filtreZoneOBFractal}
-                  onChange={(e) => setFiltreZoneOBFractal(e.target.value as any)}
-                  className="w-full bg-bg border border-emerald-500/40 rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-emerald-400"
-                >
-                  <option value="TOUTE_LA_PLAGE">Toute la Plage Protégée du Setup HTF</option>
-                  <option value="TOUT_OB_PROTEGE">Contact avec un Order Block SMC Protégé</option>
-                  <option value="DERNIER_OB_UNIQUEMENT">Uniquement sur le Dernier OB (près du SL HTF)</option>
-                </select>
-                <p className="text-[10px] text-txt3">
-                  Le Dernier OB (plus proche du SL HTF) est le rempart ayant la plus forte probabilité de tenir.
-                </p>
+                {/* UT Confirmation OU Rang Min OB */}
+                {modeEntreeFractal === 'CONFIRMATION_DOJI_LTF' ? (
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-cyan-300 uppercase">
+                      🔬 UT Confirmation Doji
+                    </label>
+                    <select
+                      value={timeframeConfirmationFractal}
+                      onChange={(e) => setTimeframeConfirmationFractal(e.target.value)}
+                      className="w-full bg-bg border border-cyan-500/40 rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-cyan-400"
+                    >
+                      <option value="1m">M1 (1m)</option>
+                      <option value="5m">M5 (5m)</option>
+                      <option value="15m">M15 (15m - Recommandé)</option>
+                      <option value="30m">M30 (30m)</option>
+                      <option value="1h">H1 (1h)</option>
+                    </select>
+                  </div>
+                ) : modeEntreeFractal === 'DIRECT_OB_RANG_MIN' ? (
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-cyan-300 uppercase">
+                      ⏭️ Démarrer à partir OB #
+                    </label>
+                    <select
+                      value={rangMinOBFractal}
+                      onChange={(e) => setRangMinOBFractal(Number(e.target.value))}
+                      className="w-full bg-bg border border-cyan-500/40 rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-cyan-400"
+                    >
+                      <option value={2}>OB #2 (Ignorer OB #1)</option>
+                      <option value={3}>OB #3 (Ignorer #1 &amp; #2)</option>
+                      <option value={4}>OB #4 (Extrême profond)</option>
+                    </select>
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-cyan-300 uppercase">
+                      🔁 Max Tentatives / Setup HTF
+                    </label>
+                    <select
+                      value={maxTentativesFractal}
+                      onChange={(e) => setMaxTentativesFractal(Number(e.target.value))}
+                      className="w-full bg-bg border border-cyan-500/40 rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-cyan-400"
+                    >
+                      <option value={1}>1 tentative max</option>
+                      <option value={2}>2 tentatives max</option>
+                      <option value={3}>3 tentatives max</option>
+                      <option value={4}>4 tentatives max (Défaut)</option>
+                      <option value={6}>6 tentatives max</option>
+                    </select>
+                  </div>
+                )}
+
+                {/* Portée de détection des OB */}
+                <div className="space-y-1">
+                  <label className="text-[11px] font-semibold text-violet-300 uppercase">
+                    🕵️ Portée Détection OB
+                  </label>
+                  <select
+                    value={porteeDetectionOBFractal}
+                    onChange={(e) => setPorteeDetectionOBFractal(e.target.value as PorteeDetectionOB)}
+                    className="w-full bg-bg border border-violet-500/40 rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-violet-400"
+                  >
+                    <option value="AVANT_CONFIRMATION_HTF">
+                      OB déjà formés avant conf. HTF
+                    </option>
+                    <option value="AVANT_ET_APRES_CONFIRMATION_HTF">
+                      Avant + Nouveaux OB après conf. HTF
+                    </option>
+                  </select>
+                </div>
+
+                {/* Niveau d'entrée OB OU Filtre Zone OB */}
+                {modeEntreeFractal === 'CONFIRMATION_DOJI_LTF' ? (
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-emerald-300 uppercase">
+                      🎯 Filtre Zone OB
+                    </label>
+                    <select
+                      value={filtreZoneOBFractal}
+                      onChange={(e) => setFiltreZoneOBFractal(e.target.value as any)}
+                      className="w-full bg-bg border border-emerald-500/40 rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-emerald-400"
+                    >
+                      <option value="TOUTE_LA_PLAGE">Toute la plage choisie</option>
+                      <option value="TOUT_OB_PROTEGE">Uniquement sur un OB protégé</option>
+                      <option value="DERNIER_OB_UNIQUEMENT">Dernier OB uniquement</option>
+                    </select>
+                  </div>
+                ) : (
+                  <div className="space-y-1">
+                    <label className="text-[11px] font-semibold text-emerald-300 uppercase">
+                      📍 Niveau Entrée sur OB
+                    </label>
+                    <select
+                      value={niveauEntreeOBFractal}
+                      onChange={(e) => setNiveauEntreeOBFractal(e.target.value as NiveauEntreeOB)}
+                      className="w-full bg-bg border border-emerald-500/40 rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-emerald-400"
+                    >
+                      <option value="BORD_EXTERNE">Bord externe (Défaut)</option>
+                      <option value="MILIEU_50">Milieu 50% de l'OB</option>
+                    </select>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -843,6 +1074,25 @@ export function BotBacktestWorkspace() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
+            {activerModeFractal && (
+              <button
+                id="btn-tournoi-variantes-fractal"
+                type="button"
+                onClick={lancerTournoiVariantes}
+                disabled={enTournoi || enSimulation || !donneesCompletes || donneesCompletes.length < 30}
+                className={cn(
+                  'w-full sm:w-auto px-4 py-2.5 rounded-lg text-xs md:text-sm font-bold transition-all flex items-center justify-center gap-2 shadow-sm border cursor-pointer',
+                  enTournoi || !donneesCompletes || donneesCompletes.length < 30
+                    ? 'bg-surface2 text-txt3 cursor-not-allowed border-border'
+                    : 'bg-amber-600 hover:bg-amber-500 text-white border-amber-400 shadow-amber-500/20 hover:shadow-md'
+                )}
+                title="Compare automatiquement en 1 clic les 6 variantes (H4 Pur, Direct OB Cascade, Ignorer #1, Dernier OB, Doji LTF) sur les mêmes setups HTF"
+              >
+                <span className="text-base">{enTournoi ? '⏳' : '🏆'}</span>
+                <span>{enTournoi ? 'Tournoi en cours...' : 'Tournoi 6 Variantes'}</span>
+              </button>
+            )}
+
             <button
               id="btn-lancer-backtest-visuel-mt5"
               type="button"
@@ -1013,38 +1263,58 @@ export function BotBacktestWorkspace() {
         </div>
       )}
 
-      {/* ─── Navigation par Onglets (Journal / Equity / Historique) ─────────── */}
-      {sessionActive && (
+      {/* ─── Navigation par Onglets (Journal / Analyse OB / Equity / Historique) ─ */}
+      {(sessionActive || resultatsTournoi) && (
         <div className="bg-surface border border-border rounded-xl overflow-hidden shadow-sm">
           <div className="flex items-center justify-between border-b border-border px-4 py-2.5 bg-surface2/50 flex-wrap gap-2">
-            <div className="flex items-center gap-1.5">
-              <button
-                id="tab-journal-trades"
-                onClick={() => setOngletVue('journal')}
-                className={cn(
-                  'px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5',
-                  ongletVue === 'journal'
-                    ? 'bg-accent text-white shadow-sm'
-                    : 'text-txt3 hover:text-txt hover:bg-surface2'
-                )}
-              >
-                <span>📋</span>
-                <span>Journal des Trades ({sessionActive.totalTrades})</span>
-              </button>
+            <div className="flex items-center gap-1.5 flex-wrap">
+              {sessionActive && (
+                <button
+                  id="tab-journal-trades"
+                  onClick={() => setOngletVue('journal')}
+                  className={cn(
+                    'px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5',
+                    ongletVue === 'journal'
+                      ? 'bg-accent text-white shadow-sm'
+                      : 'text-txt3 hover:text-txt hover:bg-surface2'
+                  )}
+                >
+                  <span>📋</span>
+                  <span>Journal des Trades ({sessionActive.totalTrades})</span>
+                </button>
+              )}
 
-              <button
-                id="tab-courbe-equity"
-                onClick={() => setOngletVue('equity')}
-                className={cn(
-                  'px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5',
-                  ongletVue === 'equity'
-                    ? 'bg-accent text-white shadow-sm'
-                    : 'text-txt3 hover:text-txt hover:bg-surface2'
-                )}
-              >
-                <span>📈</span>
-                <span>Courbe d'Équité</span>
-              </button>
+              {(sessionActive?.analyticsOrderBlocks || resultatsTournoi) && (
+                <button
+                  id="tab-analytics-ob"
+                  onClick={() => setOngletVue('analytics')}
+                  className={cn(
+                    'px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5',
+                    ongletVue === 'analytics'
+                      ? 'bg-purple-600 text-white shadow-sm'
+                      : 'text-txt3 hover:text-txt hover:bg-surface2'
+                  )}
+                >
+                  <span>📊</span>
+                  <span>Analyse OB &amp; Tournoi</span>
+                </button>
+              )}
+
+              {sessionActive && (
+                <button
+                  id="tab-courbe-equity"
+                  onClick={() => setOngletVue('equity')}
+                  className={cn(
+                    'px-3 py-1.5 rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5',
+                    ongletVue === 'equity'
+                      ? 'bg-accent text-white shadow-sm'
+                      : 'text-txt3 hover:text-txt hover:bg-surface2'
+                  )}
+                >
+                  <span>📈</span>
+                  <span>Courbe d'Équité</span>
+                </button>
+              )}
 
               <button
                 id="tab-historique-sessions"
@@ -1062,23 +1332,25 @@ export function BotBacktestWorkspace() {
             </div>
 
             {/* Actions rapides à droite */}
-            <div className="flex items-center gap-2">
-              <button
-                onClick={exporterCsvTrades}
-                className="px-2.5 py-1 bg-surface border border-border rounded-md text-[11px] font-medium text-txt2 hover:text-txt hover:border-accent transition-colors flex items-center gap-1"
-                title="Exporter tous les trades de cette session en CSV"
-              >
-                <span>📄</span>
-                <span>Export CSV</span>
-              </button>
-              <span className="text-[11px] text-txt3">
-                {new Date(sessionActive.dateExecution).toLocaleString('fr-FR')}
-              </span>
-            </div>
+            {sessionActive && (
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={exporterCsvTrades}
+                  className="px-2.5 py-1 bg-surface border border-border rounded-md text-[11px] font-medium text-txt2 hover:text-txt hover:border-accent transition-colors flex items-center gap-1"
+                  title="Exporter tous les trades de cette session en CSV"
+                >
+                  <span>📄</span>
+                  <span>Export CSV</span>
+                </button>
+                <span className="text-[11px] text-txt3">
+                  {new Date(sessionActive.dateExecution).toLocaleString('fr-FR')}
+                </span>
+              </div>
+            )}
           </div>
 
           {/* ─── VUE 1 : JOURNAL DES TRADES DU BOT ─────────────────────────── */}
-          {ongletVue === 'journal' && (
+          {ongletVue === 'journal' && sessionActive && (
             <div className="p-4 space-y-3">
               {/* Filtres de recherche du tableau */}
               <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
@@ -1241,7 +1513,7 @@ export function BotBacktestWorkspace() {
           )}
 
           {/* ─── VUE 2 : COURBE D'ÉQUITÉ (EQUITY CURVE) ───────────────────── */}
-          {ongletVue === 'equity' && (
+          {ongletVue === 'equity' && sessionActive && (
             <div className="p-5 space-y-4">
               <div className="flex items-center justify-between">
                 <div>
@@ -1268,6 +1540,182 @@ export function BotBacktestWorkspace() {
             </div>
           )}
 
+          {/* ─── VUE 4 : ANALYSE STATISTIQUE DES ORDER BLOCKS & TOURNOI ────── */}
+          {ongletVue === 'analytics' && (
+            <div className="p-4 md:p-5 space-y-5">
+              {sessionActive?.analyticsOrderBlocks && (
+                <div className="space-y-4">
+                  {/* Conclusion automatique + Cascade */}
+                  <div className="bg-purple-950/20 border border-purple-500/40 rounded-xl p-4 space-y-3">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <h3 className="text-sm font-bold text-txt flex items-center gap-2">
+                        <span>🔬</span>
+                        <span>Analyse Statistique par Order Block (Mode Fractal)</span>
+                      </h3>
+                      <span className="text-[11px] text-txt3">
+                        {sessionActive.analyticsOrderBlocks.totalSetupsHTF} setups HTF analysés ·{' '}
+                        {sessionActive.analyticsOrderBlocks.setupsHTFAvecTrade} avec entrée LTF ·{' '}
+                        {sessionActive.analyticsOrderBlocks.setupsHTFGagnants} convertis au Grand TP
+                      </span>
+                    </div>
+
+                    <p className="text-xs text-purple-200 bg-bg/60 border border-purple-500/30 rounded-lg p-3">
+                      {sessionActive.analyticsOrderBlocks.conclusionAutomatique}
+                    </p>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                      <div className="bg-bg/70 border border-border rounded-lg p-2.5">
+                        <span className="text-[10px] text-txt3 uppercase">Gagnés dès OB #1</span>
+                        <p className="text-base font-bold text-emerald-400">
+                          {sessionActive.analyticsOrderBlocks.cascade.tauxReussiteDesLe1erOB}%
+                        </p>
+                      </div>
+                      <div className="bg-bg/70 border border-border rounded-lg p-2.5">
+                        <span className="text-[10px] text-txt3 uppercase">Gagnés après échecs</span>
+                        <p className="text-base font-bold text-amber-400">
+                          {sessionActive.analyticsOrderBlocks.cascade.tauxReussiteApresEchecs}%
+                        </p>
+                      </div>
+                      <div className="bg-bg/70 border border-border rounded-lg p-2.5">
+                        <span className="text-[10px] text-txt3 uppercase">Tentatives moy./gain</span>
+                        <p className="text-base font-bold text-txt">
+                          {sessionActive.analyticsOrderBlocks.cascade.tentativesMoyennesAvantGain}
+                        </p>
+                      </div>
+                      <div className="bg-bg/70 border border-border rounded-lg p-2.5">
+                        <span className="text-[10px] text-txt3 uppercase">Coût moy. petits SL</span>
+                        <p className="text-base font-bold text-rose-400">
+                          -{sessionActive.analyticsOrderBlocks.cascade.coutMoyenEchecsEnR}R
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Tableaux analytiques */}
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <TableauStatsOB
+                      titre="📦 Performance par Rang d'Order Block (OB #1, #2, #3...)"
+                      lignes={sessionActive.analyticsOrderBlocks.parRangDepuisPrix}
+                    />
+                    <TableauStatsOB
+                      titre="🛡️ Performance par Position vs SL HTF (Dernier OB vs Autres)"
+                      lignes={sessionActive.analyticsOrderBlocks.parRangDepuisSL}
+                    />
+                    <TableauStatsOB
+                      titre="📏 Profondeur dans la Plage HTF (% vers le SL HTF)"
+                      lignes={sessionActive.analyticsOrderBlocks.parProfondeurPlage}
+                    />
+                    <TableauStatsOB
+                      titre="⚡ Qualité de l'Order Block (Avec FVG vs Sans FVG)"
+                      lignes={sessionActive.analyticsOrderBlocks.parPresenceFVG}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Tournoi Comparatif des 6 Variantes */}
+              {resultatsTournoi && resultatsTournoi.length > 0 && (
+                <div className="space-y-3 pt-2 border-t border-border">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div>
+                      <h3 className="text-sm font-bold text-txt flex items-center gap-2">
+                        <span>🏆</span>
+                        <span>Tournoi Comparatif des 6 Variantes (Mêmes Setups HTF)</span>
+                      </h3>
+                      <p className="text-[11px] text-txt3">
+                        Plage : {plageRechercheHTF} · UT OB : {timeframeOBFractal.toUpperCase()} · UT Conf. : {timeframeConfirmationFractal.toUpperCase()}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto border border-border rounded-lg">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-surface2 text-txt3 uppercase text-[10px] border-b border-border">
+                        <tr>
+                          <th className="py-2 px-3">Variante</th>
+                          <th className="py-2 px-3">Trades</th>
+                          <th className="py-2 px-3">Win Rate</th>
+                          <th className="py-2 px-3">R:R Moy.</th>
+                          <th className="py-2 px-3">Espérance</th>
+                          <th className="py-2 px-3">PF</th>
+                          <th className="py-2 px-3">Max DD</th>
+                          <th className="py-2 px-3">Gain Net</th>
+                          <th className="py-2 px-3 text-right">Action</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-border/60">
+                        {(() => {
+                          const meilleurPnl = Math.max(
+                            ...resultatsTournoi.map((r) => r.pnlNetMontant)
+                          );
+                          return resultatsTournoi.map((v) => {
+                            const estMeilleure =
+                              v.pnlNetMontant === meilleurPnl && v.totalTrades > 0;
+                            return (
+                              <tr
+                                key={v.id}
+                                className={cn(
+                                  'hover:bg-surface2/50 transition-colors',
+                                  estMeilleure ? 'bg-emerald-500/5' : ''
+                                )}
+                              >
+                                <td className="py-2 px-3">
+                                  <div className="flex items-center gap-1.5 font-semibold text-txt">
+                                    <span>{v.nom}</span>
+                                    {estMeilleure && (
+                                      <span className="px-1.5 py-0.5 text-[10px] rounded bg-emerald-500/20 text-emerald-400">
+                                        🥇 Top
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="text-[10px] text-txt3">{v.description}</p>
+                                </td>
+                                <td className="py-2 px-3 font-mono">{v.totalTrades}</td>
+                                <td className="py-2 px-3 font-mono">{v.winratePourcentage}%</td>
+                                <td className="py-2 px-3 font-mono text-accent">1:{v.ratioRRMoyen}</td>
+                                <td
+                                  className={cn(
+                                    'py-2 px-3 font-mono font-semibold',
+                                    v.esperanceR >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                                  )}
+                                >
+                                  {v.esperanceR >= 0 ? '+' : ''}
+                                  {v.esperanceR}R
+                                </td>
+                                <td className="py-2 px-3 font-mono">{v.profitFactor}</td>
+                                <td className="py-2 px-3 font-mono text-rose-400">
+                                  -{v.maxDrawdownPourcentage}%
+                                </td>
+                                <td
+                                  className={cn(
+                                    'py-2 px-3 font-mono font-bold whitespace-nowrap',
+                                    v.pnlNetMontant >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                                  )}
+                                >
+                                  {v.pnlNetMontant >= 0 ? '+' : ''}
+                                  {v.pnlNetMontant} $ ({v.pnlNetPourcentage}%)
+                                </td>
+                                <td className="py-2 px-3 text-right">
+                                  <button
+                                    type="button"
+                                    onClick={() => appliquerVarianteTournoi(v)}
+                                    className="px-2.5 py-1 rounded bg-surface2 hover:bg-accent hover:text-white text-[11px] font-semibold text-txt2 transition-colors"
+                                  >
+                                    Appliquer
+                                  </button>
+                                </td>
+                              </tr>
+                            );
+                          });
+                        })()}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* ─── VUE 3 : HISTORIQUE DES SESSIONS DE BOTS ──────────────────── */}
           {ongletVue === 'historique' && (
             <div className="p-4 space-y-3">
@@ -1291,7 +1739,7 @@ export function BotBacktestWorkspace() {
 
               <div className="space-y-2">
                 {sessions.map((s) => {
-                  const estActive = s.id === sessionActive.id;
+                  const estActive = sessionActive ? s.id === sessionActive.id : false;
 
                   return (
                     <div
@@ -1573,5 +2021,68 @@ function CourbeEquitySvg({
         fill={couleurLigne}
       />
     </svg>
+  );
+}
+
+/**
+ * Tableau synthétique simple pour afficher la rentabilité par catégorie d'Order Block.
+ */
+function TableauStatsOB({
+  titre,
+  lignes,
+}: {
+  titre: string;
+  lignes: StatLigneCategorieOB[];
+}) {
+  return (
+    <div className="bg-bg/60 border border-border rounded-xl overflow-hidden">
+      <div className="px-3.5 py-2 bg-surface2/60 border-b border-border text-xs font-bold text-txt">
+        {titre}
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-left text-[11px]">
+          <thead className="text-txt3 uppercase text-[10px] border-b border-border/60">
+            <tr>
+              <th className="py-2 px-3">Catégorie</th>
+              <th className="py-2 px-2">Trades</th>
+              <th className="py-2 px-2">WR</th>
+              <th className="py-2 px-2">R:R Moy.</th>
+              <th className="py-2 px-2">Espér.</th>
+              <th className="py-2 px-3 text-right">Net (R)</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-border/40">
+            {lignes.map((l) => (
+              <tr key={l.cle} className="hover:bg-surface2/40">
+                <td className="py-1.5 px-3 font-medium text-txt">{l.label}</td>
+                <td className="py-1.5 px-2 font-mono text-txt2">
+                  {l.trades} ({l.gagnants}W/{l.perdants}L)
+                </td>
+                <td className="py-1.5 px-2 font-mono">{l.winratePct}%</td>
+                <td className="py-1.5 px-2 font-mono text-accent">1:{l.rrMoyen}</td>
+                <td
+                  className={cn(
+                    'py-1.5 px-2 font-mono font-semibold',
+                    l.esperanceR >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  )}
+                >
+                  {l.esperanceR >= 0 ? '+' : ''}
+                  {l.esperanceR}R
+                </td>
+                <td
+                  className={cn(
+                    'py-1.5 px-3 font-mono font-bold text-right',
+                    l.pnlNetR >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  )}
+                >
+                  {l.pnlNetR >= 0 ? '+' : ''}
+                  {l.pnlNetR}R
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
   );
 }

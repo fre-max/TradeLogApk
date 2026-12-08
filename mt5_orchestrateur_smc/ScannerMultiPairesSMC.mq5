@@ -59,7 +59,8 @@ input bool   InpInclureActionsStocks       = false;        // ⬜ Inclure les Ac
 input string InpListePairesManuelles       = "EURUSD,GBPUSD,USDJPY,AUDUSD,USDCAD,USDCHF,NZDUSD,EURGBP,EURJPY,GBPJPY,XAUUSD,US100.cash,US30.cash,GER40.cash,BTCUSD"; // Liste manuelle (utilisée si Mode = Manuel)
 
 input group "=== ⏱️ 0B. TIMEFRAMES & CADENCE DU SCANNER VPS ==="
-input bool   InpScannerM30                 = true;         // Surveiller le Timeframe M30
+input bool   InpScannerM15                 = false;        // Désactivé : uniquement timeframes >= H1
+input bool   InpScannerM30                 = false;        // Désactivé : uniquement timeframes >= H1
 input bool   InpScannerH1                  = true;         // Surveiller le Timeframe H1
 input bool   InpScannerH4                  = true;         // Surveiller le Timeframe H4
 input bool   InpScannerD1                  = true;         // Surveiller le Timeframe D1
@@ -162,6 +163,28 @@ int                 g_slotCaptureTelegramEnAttente  = -1;
 int                 g_ticksAttenteCaptureTelegram   = 0;
 datetime            g_derniereBarreGraphiqueActif   = 0;
 bool                g_fileInitialisee               = false; // Indique si la découverte des symboles a été effectuée dans OnTimer
+
+// File d'attente asynchrone pour capturer uniquement le graphique cible via ChartOpen + ChartScreenShot
+#define MAX_FILE_CAPTURES_MT5 16
+
+struct TacheCaptureMT5
+{
+   string                symbole;
+   ENUM_TIMEFRAMES       periode;
+   string                nomPeriode;
+   string                fichierPng;
+   string                fichierTxt;
+   string                legende;
+   bool                  aSetup;
+   SetupOrchestreSMC_MT5 setup;
+};
+
+TacheCaptureMT5 g_fileCaptures[MAX_FILE_CAPTURES_MT5];
+int             g_nbCapturesEnAttente = 0;
+long            g_capChartId          = 0;
+int             g_capPhase            = 0; // 0 = libre, 1 = attente données, 2 = attente redessin puis screenshot
+int             g_capTicksRestants    = 0;
+int             g_ticksVerifFlag      = 0;
 
 /**
  * Convertit un ENUM_TIMEFRAMES en nom court lisible ("M30", "H1", "H4", "D1")
@@ -403,8 +426,9 @@ void InitialiserFileAttenteScanner()
    g_indexSlotCourant  = 0;
    g_pageTableau       = 0;
 
-   ENUM_TIMEFRAMES listeTF[4];
+   ENUM_TIMEFRAMES listeTF[5];
    int nbTF = 0;
+   if(InpScannerM15) { listeTF[nbTF] = PERIOD_M15; nbTF++; }
    if(InpScannerM30) { listeTF[nbTF] = PERIOD_M30; nbTF++; }
    if(InpScannerH1)  { listeTF[nbTF] = PERIOD_H1;  nbTF++; }
    if(InpScannerH4)  { listeTF[nbTF] = PERIOD_H4;  nbTF++; }
@@ -513,7 +537,7 @@ void DeclencherAlerteScannerMT5(int indexSlot, const BougieSMC &bougies[], int t
    if(InpActiverAlerteEmail)
       SendMail("[Scanner SMC MT5] Setup Confirmé " + g_slots[indexSlot].symbole + " " + g_slots[indexSlot].nomPeriode, msg);
 
-   // 📸 Exportation Telegram instantanée (Légende complète + Données chandeliers TradingView)
+   // 📸 Exportation Telegram instantanée : JSON de secours d'abord, puis capture native ChartScreenShot dédiée
    if(InpActiverCaptureTelegram)
    {
       FolderCreate("AlertesTelegram");
@@ -526,65 +550,72 @@ void DeclencherAlerteScannerMT5(int indexSlot, const BougieSMC &bougies[], int t
       string fichierJson  = baseNom + ".json";
       string fichierPng   = baseNom + ".png";
 
-      // 1️⃣ Écriture de la fiche texte détaillée
-      int hTxt = FileOpen(fichierTxt, FILE_WRITE | FILE_TXT | FILE_ANSI, 0, CP_UTF8);
-      if(hTxt != INVALID_HANDLE)
+      // Préparer les coordonnées de liquidation et du S/R liquidé pour le filet de secours JSON
+      bool estAchat = (g_slots[indexSlot].setup.type == DIRECTION_ACHAT);
+      string dirSimple = estAchat ? "ACHAT" : "VENTE";
+      string nomStructure = estAchat ? "Spring (Liquidation Vente -> Achat)" : "UTAD (Liquidation Achat -> Vente)";
+
+      double niveauLiquide = g_slots[indexSlot].setup.aMeilleureZone
+         ? g_slots[indexSlot].setup.meilleureZone.zone.prixMedian
+         : 0.0;
+      long tempsDebutNiveau = 0;
+      if(g_slots[indexSlot].setup.aMeilleureZone)
       {
-         string legende = StringFormat(
-            "🚨 SETUP SMC CONFIRMÉ (3/3 BOUGIES)\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "📊 Actif : %s (%s)\n"
-            "🧭 Sens : %s\n"
-            "🎯 Entrée : %s\n"
-            "🛑 Stop Loss : %s\n"
-            "💰 Take Profit (TP%d) : %s (Ratio %.2fR)\n"
-            "━━━━━━━━━━━━━━━━━━━━\n"
-            "🛡️ Score S/R Shved : %d/100 (%d vraies collines ⛰️ | %d micro-touches ignorées)\n"
-            "🌊 Score Liquidité : %d/100 (ZigZag dynamique : %d)\n"
-            "⚡ Carburant Initial / Restant : %d pts / %d pts\n"
-            "🕒 Heure Confirmation : %s",
-            g_slots[indexSlot].symbole,
-            g_slots[indexSlot].nomPeriode,
-            directionTxt,
-            DoubleToString(g_slots[indexSlot].setup.prixEntree, digitsSym),
-            DoubleToString(g_slots[indexSlot].setup.prixSL, digitsSym),
-            g_slots[indexSlot].setup.ordreTP,
-            DoubleToString(g_slots[indexSlot].setup.prixTP, digitsSym),
-            g_slots[indexSlot].setup.ratioRR,
-            g_slots[indexSlot].setup.scoreShved,
-            nbCollines,
-            nbTouchesIgn,
-            g_slots[indexSlot].setup.scoreZigZag.scoreTotal,
-            g_slots[indexSlot].setup.scoreZigZag.zigzagDepthRetenu,
-            g_slots[indexSlot].setup.carburantInitial,
-            g_slots[indexSlot].setup.carburantRestant,
-            TimeToString(g_slots[indexSlot].setup.tempsConfirmation, TIME_DATE | TIME_MINUTES)
-         );
-         FileWriteString(hTxt, legende);
-         FileClose(hTxt);
+         datetime dDeb = g_slots[indexSlot].setup.meilleureZone.zone.dateDebut;
+         if(dDeb < g_slots[indexSlot].setup.tempsDebutPlage && g_slots[indexSlot].setup.tempsDebutPlage > 0)
+            dDeb = g_slots[indexSlot].setup.tempsDebutPlage;
+         tempsDebutNiveau = (long)dDeb;
       }
 
-      // 2️⃣ Écriture des données JSON pour tracé pur TradingView par le relais Python
+      long tempsLiquidation = (long)g_slots[indexSlot].setup.tempsDoji;
+      int idxDoji = g_slots[indexSlot].setup.indexDoji;
+      int idxB1   = idxDoji - 1;
+      if(idxB1 >= 0 && idxDoji >= 0 && idxDoji < totalBougies)
+      {
+         bool b1PlusExtreme = estAchat
+            ? (bougies[idxB1].low <= bougies[idxDoji].low)
+            : (bougies[idxB1].high >= bougies[idxDoji].high);
+         tempsLiquidation = b1PlusExtreme ? (long)bougies[idxB1].temps : (long)bougies[idxDoji].temps;
+      }
+
+      int digitsJson = MathMax(digitsSym, 5);
+
+      // 1️⃣ Filet de secours JSON si jamais ChartScreenShot ne pouvait pas s'exécuter
       int hJson = FileOpen(fichierJson, FILE_WRITE | FILE_TXT | FILE_ANSI, 0, CP_UTF8);
       if(hJson != INVALID_HANDLE)
       {
-         string dirSimple = (g_slots[indexSlot].setup.type == DIRECTION_ACHAT) ? "ACHAT" : "VENTE";
          FileWriteString(hJson, "{\n");
          FileWriteString(hJson, StringFormat("  \"symbole\": \"%s\",\n", g_slots[indexSlot].symbole));
          FileWriteString(hJson, StringFormat("  \"periode\": \"%s\",\n", g_slots[indexSlot].nomPeriode));
+         FileWriteString(hJson, StringFormat("  \"digits\": %d,\n", digitsSym));
          FileWriteString(hJson, StringFormat("  \"direction\": \"%s\",\n", dirSimple));
-         FileWriteString(hJson, StringFormat("  \"entree\": %s,\n", DoubleToString(g_slots[indexSlot].setup.prixEntree, digitsSym)));
-         FileWriteString(hJson, StringFormat("  \"sl\": %s,\n", DoubleToString(g_slots[indexSlot].setup.prixSL, digitsSym)));
-         FileWriteString(hJson, StringFormat("  \"tp\": %s,\n", DoubleToString(g_slots[indexSlot].setup.prixTP, digitsSym)));
+         FileWriteString(hJson, StringFormat("  \"nom_structure\": \"%s\",\n", nomStructure));
+         FileWriteString(hJson, StringFormat("  \"entree\": %s,\n", DoubleToString(g_slots[indexSlot].setup.prixEntree, digitsJson)));
+         FileWriteString(hJson, StringFormat("  \"sl\": %s,\n", DoubleToString(g_slots[indexSlot].setup.prixSL, digitsJson)));
+         FileWriteString(hJson, StringFormat("  \"tp\": %s,\n", DoubleToString(g_slots[indexSlot].setup.prixTP, digitsJson)));
+         FileWriteString(hJson, StringFormat("  \"ordre_tp\": %d,\n", g_slots[indexSlot].setup.ordreTP));
+         FileWriteString(hJson, StringFormat("  \"ratio_rr\": %s,\n", DoubleToString(g_slots[indexSlot].setup.ratioRR, 2)));
+         FileWriteString(hJson, StringFormat("  \"niveau_liquide\": %s,\n", DoubleToString(niveauLiquide, digitsJson)));
+         FileWriteString(hJson, StringFormat("  \"temps_debut_niveau\": %s,\n", IntegerToString(tempsDebutNiveau)));
+         FileWriteString(hJson, StringFormat("  \"temps_liquidation\": %s,\n", IntegerToString(tempsLiquidation)));
+         FileWriteString(hJson, StringFormat("  \"prix_meche_liquidation\": %s,\n", DoubleToString(g_slots[indexSlot].setup.prixSL, digitsJson)));
+         FileWriteString(hJson, StringFormat("  \"score_shved\": %d,\n", g_slots[indexSlot].setup.scoreShved));
+         FileWriteString(hJson, StringFormat("  \"nb_collines\": %d,\n", nbCollines));
          FileWriteString(hJson, "  \"bougies\": [\n");
 
-         int debutB = MathMax(0, totalBougies - 45);
-         for(int b = debutB; b < totalBougies; b++)
+         int finB   = MathMax(0, totalBougies - 2);
+         int debutB = MathMax(0, finB - 44);
+         for(int b = debutB; b <= finB; b++)
          {
-            string sep = (b < totalBougies - 1) ? "," : "";
+            string sep = (b < finB) ? "," : "";
             string ligne = StringFormat(
-               "    {\"open\": %f, \"high\": %f, \"low\": %f, \"close\": %f}%s\n",
-               bougies[b].open, bougies[b].high, bougies[b].low, bougies[b].close, sep
+               "    {\"time\": %s, \"open\": %s, \"high\": %s, \"low\": %s, \"close\": %s}%s\n",
+               IntegerToString((long)bougies[b].temps),
+               DoubleToString(bougies[b].open, digitsJson),
+               DoubleToString(bougies[b].high, digitsJson),
+               DoubleToString(bougies[b].low, digitsJson),
+               DoubleToString(bougies[b].close, digitsJson),
+               sep
             );
             FileWriteString(hJson, ligne);
          }
@@ -593,18 +624,325 @@ void DeclencherAlerteScannerMT5(int indexSlot, const BougieSMC &bougies[], int t
          FileClose(hJson);
       }
 
-      // 3️⃣ Si le graphique MT5 est déjà sur ce symbole, prendre aussi la capture d'écran MT5
-      if(g_slots[indexSlot].symbole == _Symbol && g_slots[indexSlot].periode == _Period)
+      string legende = StringFormat(
+         "🚨 SETUP SMC CONFIRMÉ (3/3 BOUGIES)\n"
+         "━━━━━━━━━━━━━━━━━━━━\n"
+         "📊 Actif : %s (%s)\n"
+         "🧭 Sens : %s\n"
+         "🎯 Entrée : %s\n"
+         "🛑 Stop Loss : %s\n"
+         "💰 Take Profit (TP%d) : %s (Ratio %.2fR)\n"
+         "━━━━━━━━━━━━━━━━━━━━\n"
+         "🛡️ Score S/R Shved : %d/100 (%d vraies collines ⛰️ | %d micro-touches ignorées)\n"
+         "🌊 Score Liquidité : %d/100 (ZigZag dynamique : %d)\n"
+         "⚡ Carburant Initial / Restant : %d pts / %d pts\n"
+         "🖥️ Serveur : VPS Kamatera MT5 (Capture Graphique Directe)\n"
+         "🕒 Heure Confirmation : %s",
+         g_slots[indexSlot].symbole,
+         g_slots[indexSlot].nomPeriode,
+         directionTxt,
+         DoubleToString(g_slots[indexSlot].setup.prixEntree, digitsSym),
+         DoubleToString(g_slots[indexSlot].setup.prixSL, digitsSym),
+         g_slots[indexSlot].setup.ordreTP,
+         DoubleToString(g_slots[indexSlot].setup.prixTP, digitsSym),
+         g_slots[indexSlot].setup.ratioRR,
+         g_slots[indexSlot].setup.scoreShved,
+         nbCollines,
+         nbTouchesIgn,
+         g_slots[indexSlot].setup.scoreZigZag.scoreTotal,
+         g_slots[indexSlot].setup.scoreZigZag.zigzagDepthRetenu,
+         g_slots[indexSlot].setup.carburantInitial,
+         g_slots[indexSlot].setup.carburantRestant,
+         TimeToString(g_slots[indexSlot].setup.tempsConfirmation, TIME_DATE | TIME_MINUTES)
+      );
+
+      // 2️⃣ Empiler la capture native sur graphique temporaire dédié (le .txt sera écrit juste après le .png)
+      EmpilerTacheCaptureMT5(
+         g_slots[indexSlot].symbole,
+         g_slots[indexSlot].periode,
+         g_slots[indexSlot].nomPeriode,
+         fichierPng,
+         fichierTxt,
+         legende,
+         true,
+         g_slots[indexSlot].setup
+      );
+   }
+}
+
+/**
+ * Écrit un fichier texte UTF-8 simple pour déclencher le relais Python une fois la capture PNG prête.
+ */
+void EcrireFichierLegendeTelegramMT5(string fichierTxt, string legende)
+{
+   FolderCreate("AlertesTelegram");
+   int hTxt = FileOpen(fichierTxt, FILE_WRITE | FILE_TXT | FILE_ANSI, 0, CP_UTF8);
+   if(hTxt != INVALID_HANDLE)
+   {
+      FileWriteString(hTxt, legende);
+      FileClose(hTxt);
+   }
+}
+
+/**
+ * Empile une tâche de capture native MT5 (graphique épuré TradingView sans HUD ni fenêtres MetaTrader).
+ * Exemple : EmpilerTacheCaptureMT5("EURUSD", PERIOD_H1, "H1", "AlertesTelegram\\x.png", "AlertesTelegram\\x.txt", leg, true, setup);
+ */
+void EmpilerTacheCaptureMT5(
+   string symbole,
+   ENUM_TIMEFRAMES periode,
+   string nomPeriode,
+   string fichierPng,
+   string fichierTxt,
+   string legende,
+   bool aSetup,
+   const SetupOrchestreSMC_MT5 &setup
+)
+{
+   if(g_nbCapturesEnAttente >= MAX_FILE_CAPTURES_MT5)
+   {
+      Print("⚠️ [Capture MT5] File pleine, envoi texte direct pour ", symbole);
+      EcrireFichierLegendeTelegramMT5(fichierTxt, legende);
+      return;
+   }
+
+   int idx = g_nbCapturesEnAttente;
+   g_nbCapturesEnAttente++;
+   g_fileCaptures[idx].symbole    = symbole;
+   g_fileCaptures[idx].periode    = periode;
+   g_fileCaptures[idx].nomPeriode = nomPeriode;
+   g_fileCaptures[idx].fichierPng = fichierPng;
+   g_fileCaptures[idx].fichierTxt = fichierTxt;
+   g_fileCaptures[idx].legende    = legende;
+   g_fileCaptures[idx].aSetup     = aSetup;
+   g_fileCaptures[idx].setup      = setup;
+}
+
+/**
+ * Retire l'élément de tête de la file des captures après traitement.
+ */
+void DepilerTacheCaptureMT5()
+{
+   if(g_nbCapturesEnAttente <= 0)
+      return;
+   for(int i = 1; i < g_nbCapturesEnAttente; i++)
+      g_fileCaptures[i - 1] = g_fileCaptures[i];
+   g_nbCapturesEnAttente--;
+}
+
+/**
+ * Prépare un setup de démonstration réaliste sur les vraies bougies actuelles d'un symbole
+ * pour tester le pipeline natif ChartOpen -> TradingView -> ChartScreenShot -> Telegram.
+ */
+void DeclencherCaptureTestNativeMT5(string symCible, ENUM_TIMEFRAMES tfCible)
+{
+   string nomTf = ObtenirNomCourtTimeframe(tfCible);
+   string symPropre = symCible;
+   StringReplace(symPropre, ".", "_");
+   StringReplace(symPropre, "/", "_");
+   string idTest = IntegerToString((long)TimeLocal()) + "_" + IntegerToString((int)(GetTickCount() % 10000));
+   string base   = "AlertesTelegram\\TEST_NATIF_" + symPropre + "_" + nomTf + "_" + idTest;
+
+   // Utiliser un setup réel actif sur cette paire s'il existe déjà dans le scanner
+   for(int i = 0; i < g_nbSlotsTotal; i++)
+   {
+      if(g_slots[i].symbole == symCible && g_slots[i].periode == tfCible && g_slots[i].aSetupValide)
       {
-         ObjectsDeleteAll(0, PREFIXE_SCANNER_SMC);
-         SupprimerTousObjetsSMC();
-         AppliquerThemeTradingViewMT5(0);
-         ChartRedraw(0);
-         ChartScreenShot(0, fichierPng, InpLargeurCapturePx, InpHauteurCapturePx, ALIGN_RIGHT);
-         DessinerTableauScannerMultiPaires();
-         TracerSetupDuGraphiqueOuvert();
-         ChartRedraw(0);
+         int digitsSym = (int)SymbolInfoInteger(symCible, SYMBOL_DIGITS);
+         string legReelle = StringFormat(
+            "📸 TEST CAPTURE DIRECTE MT5 — SETUP ACTIF (%s %s)\n"
+            "━━━━━━━━━━━━━━━━━━━━\n"
+            "🎯 Entrée : %s | 🛑 SL : %s | 💰 TP%d : %s (%.2fR)\n"
+            "🖥️ Serveur : VPS Kamatera MT5 (Graphique pur TradingView)",
+            symCible, nomTf,
+            DoubleToString(g_slots[i].setup.prixEntree, digitsSym),
+            DoubleToString(g_slots[i].setup.prixSL, digitsSym),
+            g_slots[i].setup.ordreTP,
+            DoubleToString(g_slots[i].setup.prixTP, digitsSym),
+            g_slots[i].setup.ratioRR
+         );
+         EmpilerTacheCaptureMT5(symCible, tfCible, nomTf, base + ".png", base + ".txt", legReelle, true, g_slots[i].setup);
+         return;
       }
+   }
+
+   // Sinon construire un setup réaliste ancré sur les 40 dernières vraies bougies du marché
+   MqlRates rates[];
+   ArraySetAsSeries(rates, false);
+   int n = CopyRates(symCible, tfCible, 0, 50, rates);
+   SetupOrchestreSMC_MT5 demo;
+   ZeroMemory(demo);
+   bool aDemo = false;
+
+   if(n >= 35)
+   {
+      int idxLow = n - 6;
+      double minLow = rates[idxLow].low;
+      int idxDebutSR = MathMax(0, n - 35);
+      for(int k = MathMax(0, n - 30); k <= n - 3; k++)
+      {
+         if(rates[k].low < minLow)
+         {
+            minLow = rates[k].low;
+            idxLow = k;
+         }
+      }
+      double closeAct = rates[n - 2].close;
+      double risque   = MathMax(SymbolInfoDouble(symCible, SYMBOL_POINT) * 50.0, (closeAct - minLow) * 1.15);
+      demo.type            = DIRECTION_ACHAT;
+      demo.tempsDoji       = rates[idxLow].time;
+      demo.tempsDebutPlage = rates[idxDebutSR].time;
+      demo.prixEntree      = closeAct;
+      demo.prixSL          = closeAct - risque;
+      demo.ordreTP         = 1;
+      demo.prixTP          = closeAct + (risque * 2.0);
+      demo.ratioRR         = 2.00;
+      demo.aMeilleureZone  = true;
+      demo.meilleureZone.zone.prixMedian = minLow + (risque * 0.25);
+      demo.meilleureZone.zone.dateDebut  = rates[idxDebutSR].time;
+      aDemo = true;
+   }
+
+   int digitsSym = (int)SymbolInfoInteger(symCible, SYMBOL_DIGITS);
+   string legTest = StringFormat(
+      "📸 TEST CAPTURE NATIVE DU GRAPHIQUE MT5 (%s %s)\n"
+      "━━━━━━━━━━━━━━━━━━━━\n"
+      "📊 Graphique pur sans menus MetaTrader\n"
+      "🎨 Template TradingView Dark + Boîtes TP/SL\n"
+      "🎯 Entrée : %s | 🛑 SL : %s | 💰 TP : %s (1:2.00)\n"
+      "📡 Scanner actif : %d Symboles (%d Slots)",
+      symCible, nomTf,
+      DoubleToString(demo.prixEntree, digitsSym),
+      DoubleToString(demo.prixSL, digitsSym),
+      DoubleToString(demo.prixTP, digitsSym),
+      g_nbSymbolesRetenus, g_nbSlotsTotal
+   );
+   EmpilerTacheCaptureMT5(symCible, tfCible, nomTf, base + ".png", base + ".txt", legTest, aDemo, demo);
+}
+
+/**
+ * Machine à états asynchrone exécutée dans OnTimer (jamais de Sleep bloquant dans un indicateur) :
+ * Phase 0 : Ouvre un graphique dédié temporaire avec ChartOpen et applique le thème TradingView.
+ * Phase 1 : Attend le chargement des bougies puis trace boîtes TP/SL, S/R et flèche de liquidation.
+ * Phase 2 : Prend le ChartScreenShot pur (sans HUD ni barres MT5), écrit le .txt et referme le graphique.
+ */
+void TraiterFileCaptureGraphiqueMT5()
+{
+   if(g_capPhase == 0)
+   {
+      if(g_nbCapturesEnAttente <= 0)
+         return;
+
+      g_capChartId = ChartOpen(g_fileCaptures[0].symbole, g_fileCaptures[0].periode);
+      if(g_capChartId <= 0)
+      {
+         Print("⚠️ [Capture MT5] ChartOpen impossible pour ", g_fileCaptures[0].symbole, " (err=", GetLastError(), ")");
+         EcrireFichierLegendeTelegramMT5(g_fileCaptures[0].fichierTxt, g_fileCaptures[0].legende);
+         DepilerTacheCaptureMT5();
+         return;
+      }
+
+      AppliquerThemeTradingViewMT5(g_capChartId);
+      ChartRedraw(g_capChartId);
+      g_capPhase = 1;
+      g_capTicksRestants = 15; // 1.5s pour laisser MT5 synchroniser les bougies
+      return;
+   }
+
+   if(g_capPhase == 1)
+   {
+      if(g_capTicksRestants > 0)
+      {
+         g_capTicksRestants--;
+         if(g_capTicksRestants > 0)
+            return;
+      }
+
+      AppliquerThemeTradingViewMT5(g_capChartId);
+      if(g_fileCaptures[0].aSetup)
+      {
+         MqlRates rates[];
+         ArraySetAsSeries(rates, false);
+         int totalLocal = CopyRates(g_fileCaptures[0].symbole, g_fileCaptures[0].periode, 0, 90, rates);
+         if(totalLocal >= 10)
+         {
+            BougieSMC bougies[];
+            ArrayResize(bougies, totalLocal);
+            for(int b = 0; b < totalLocal; b++)
+            {
+               bougies[b].temps  = rates[b].time;
+               bougies[b].open   = rates[b].open;
+               bougies[b].high   = rates[b].high;
+               bougies[b].low    = rates[b].low;
+               bougies[b].close  = rates[b].close;
+               bougies[b].volume = rates[b].tick_volume;
+            }
+            DessinerPositionTradingViewCaptureMT5(
+               g_capChartId,
+               g_fileCaptures[0].symbole,
+               g_fileCaptures[0].periode,
+               g_fileCaptures[0].setup,
+               bougies,
+               totalLocal,
+               InpLargeurCapturePx,
+               InpHauteurCapturePx
+            );
+         }
+         else
+         {
+            DessinerFiligraneTradingViewMT5(
+               g_capChartId,
+               g_fileCaptures[0].symbole,
+               g_fileCaptures[0].periode,
+               InpLargeurCapturePx,
+               InpHauteurCapturePx
+            );
+         }
+      }
+      else
+      {
+         DessinerFiligraneTradingViewMT5(
+            g_capChartId,
+            g_fileCaptures[0].symbole,
+            g_fileCaptures[0].periode,
+            InpLargeurCapturePx,
+            InpHauteurCapturePx
+         );
+      }
+
+      ChartRedraw(g_capChartId);
+      g_capPhase = 2;
+      g_capTicksRestants = 5; // 0.5s pour garantir le rendu complet des objets avant capture
+      return;
+   }
+
+   if(g_capPhase == 2)
+   {
+      if(g_capTicksRestants > 0)
+      {
+         g_capTicksRestants--;
+         if(g_capTicksRestants > 0)
+            return;
+      }
+
+      FolderCreate("AlertesTelegram");
+      bool okShot = ChartScreenShot(
+         g_capChartId,
+         g_fileCaptures[0].fichierPng,
+         InpLargeurCapturePx,
+         InpHauteurCapturePx,
+         ALIGN_RIGHT
+      );
+      if(!okShot)
+         Print("⚠️ [Capture MT5] Échec ChartScreenShot pour ", g_fileCaptures[0].symbole, " err=", GetLastError());
+      else
+         Print("📸 [Capture MT5] Screenshot TradingView natif enregistré : ", g_fileCaptures[0].fichierPng);
+
+      EcrireFichierLegendeTelegramMT5(g_fileCaptures[0].fichierTxt, g_fileCaptures[0].legende);
+      ChartClose(g_capChartId);
+      g_capChartId = 0;
+      g_capPhase   = 0;
+      DepilerTacheCaptureMT5();
    }
 }
 
@@ -1037,6 +1375,9 @@ int OnInit()
    if(InpAppliquerStyleTradingView)
       AppliquerThemeTradingViewMT5(0);
 
+   // Filigrane discret style TradingView centré en arrière-plan sur le graphique principal
+   DessinerFiligraneTradingViewMT5(0, _Symbol, _Period);
+
    // 🚀 L'initialisation lourde (découverte des 12000+ symboles) est différée dans OnTimer
    // Cela garantit qu'OnInit() réponde en < 1 ms et ne soit JAMAIS supprimé par MT5 !
    g_fileInitialisee = false;
@@ -1052,8 +1393,15 @@ int OnInit()
 void OnDeinit(const int reason)
 {
    EventKillTimer();
+   if(g_capChartId > 0)
+   {
+      ChartClose(g_capChartId);
+      g_capChartId = 0;
+   }
+   g_capPhase = 0;
    g_fileInitialisee = false;
    ObjectsDeleteAll(0, PREFIXE_SCANNER_SMC);
+   ObjectsDeleteAll(0, PREFIXE_FILIGRANE_SMC);
    SupprimerTousObjetsSMC();
    ChartRedraw(0);
 }
@@ -1078,33 +1426,20 @@ void OnTimer()
    if(g_nbSlotsTotal <= 0)
       return;
 
-   // 📸 Si une capture d'écran HD Telegram est en attente après bascule automatique du graphique
-   if(g_slotCaptureTelegramEnAttente >= 0 && g_slotCaptureTelegramEnAttente < g_nbSlotsTotal)
+   // 🔍 Vérifier toutes les 2 secondes si un test distant via fichier drapeau a été demandé depuis le VPS
+   g_ticksVerifFlag++;
+   if(g_ticksVerifFlag >= 20)
    {
-      if(g_ticksAttenteCaptureTelegram > 0)
-         g_ticksAttenteCaptureTelegram--;
-
-      if(g_ticksAttenteCaptureTelegram <= 0)
+      g_ticksVerifFlag = 0;
+      if(FileIsExist("AlertesTelegram\\TEST_CAPTURE.flag"))
       {
-         int idxCap = g_slotCaptureTelegramEnAttente;
-         g_slotCaptureTelegramEnAttente = -1;
-
-         // Masquer temporairement le tableau pour capturer uniquement les bougies pures style TradingView
-         ObjectsDeleteAll(0, PREFIXE_SCANNER_SMC);
-         SupprimerTousObjetsSMC();
-         ExporterCaptureEtLegendeTelegramSMC(
-            g_slots[idxCap].symbole,
-            g_slots[idxCap].nomPeriode,
-            g_slots[idxCap].setup,
-            InpLargeurCapturePx,
-            InpHauteurCapturePx
-         );
-         DessinerTableauScannerMultiPaires();
-         TracerSetupDuGraphiqueOuvert();
-         ChartRedraw(0);
-         return;
+         FileDelete("AlertesTelegram\\TEST_CAPTURE.flag");
+         DeclencherCaptureTestNativeMT5(_Symbol, _Period);
       }
    }
+
+   // 📸 Traitement asynchrone de la file d'attente de captures natives MT5 (ChartOpen -> Screenshot pur)
+   TraiterFileCaptureGraphiqueMT5();
 
    bool aMisAJour   = false;
    int  slotAnalyse = -1;
@@ -1150,38 +1485,21 @@ void OnChartEvent(
    const string &sparam
 )
 {
+   if(id == CHARTEVENT_CHART_CHANGE)
+   {
+      DessinerFiligraneTradingViewMT5(0, _Symbol, _Period);
+      ChartRedraw(0);
+      return;
+   }
+
    if(id != CHARTEVENT_OBJECT_CLICK)
       return;
 
-   // 0. Clic sur le bouton [📸 Test Telegram]
+   // 0. Clic sur le bouton [📸 Test Telegram] : capture native sur graphique dédié (sans HUD ni barres MT5)
    if(sparam == PREFIXE_SCANNER_SMC + "BTN_TEST_TG")
    {
       ObjectSetInteger(0, sparam, OBJPROP_STATE, false);
-      // Masquer temporairement tous les objets pour capturer uniquement les bougies pures style TradingView
-      ObjectsDeleteAll(0, PREFIXE_SCANNER_SMC);
-      SupprimerTousObjetsSMC();
-
-      bool envoyeSetupCourant = false;
-      for(int i = 0; i < g_nbSlotsTotal; i++)
-      {
-         if(g_slots[i].symbole == _Symbol && g_slots[i].periode == _Period && g_slots[i].aSetupValide)
-         {
-            ExporterCaptureEtLegendeTelegramSMC(
-               g_slots[i].symbole,
-               g_slots[i].nomPeriode,
-               g_slots[i].setup,
-               InpLargeurCapturePx,
-               InpHauteurCapturePx
-            );
-            envoyeSetupCourant = true;
-            break;
-         }
-      }
-      if(!envoyeSetupCourant)
-         ExporterCaptureTestTelegramSMC(g_nbSymbolesRetenus, g_nbSlotsTotal, InpLargeurCapturePx, InpHauteurCapturePx);
-
-      DessinerTableauScannerMultiPaires();
-      TracerSetupDuGraphiqueOuvert();
+      DeclencherCaptureTestNativeMT5(_Symbol, _Period);
       ChartRedraw(0);
       return;
    }

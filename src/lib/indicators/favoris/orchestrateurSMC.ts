@@ -388,6 +388,7 @@ export interface ParametresOrchestrateurSMC {
   scoreMinimumShved?: number;           // Seuil minimal de score Shved (0 à 100, défaut: 0)
   activerCalqueFractalHTF?: boolean;    // 🔬 En Backtest Manuel, projette la Plage H4, les OB protégés et le Grand TP H4 quand on descend en M15/M30 (défaut: true)
   timeframeMaitreFractal?: string;      // 🏛️ Timeframe Maître HTF du calque fractal (défaut: '4h')
+  plageRechercheHTF?: 'SL_VERS_CLOTURE_B2' | 'PLAGE_RANGE_DOJI' | 'SL_VERS_TP_HTF'; // 📏 Choix de la plage de prix de recherche HTF (défaut: 'PLAGE_RANGE_DOJI')
 
   // ─── ⏳ Range de Confirmation (3 Bougies) ───
   nbBougiesConfirmation?: number;        // Nombre de bougies de confirmation du range (défaut: 3)
@@ -654,9 +655,71 @@ export interface OrderBlockClassiqueSMC {
   indexBougieOB: number;
   tempsDebut: number | string;
   tempsFin: number | string;
-  ordreHierarchie: number; // 1 = OB le plus proche de l'entrée, N = Dernier OB le plus proche du SL
+  ordreHierarchie: number; // 1 = OB le plus proche du prix / entrée, N = Dernier OB le plus proche du SL
   estDernierOB: boolean;   // Vrai s'il s'agit du dernier Order Block (le plus proche du SL)
   estProtege: boolean;     // Vrai tant qu'aucune bougie n'a clôturé au-delà de l'OB et que le TP n'est pas touché
+  aFVG?: boolean;          // Vrai si un Fair Value Gap (imbalance 3 bougies) suit immédiatement l'OB
+  indexConfirmationOB?: number; // Index de la bougie d'impulsion qui valide l'OB (garantit zéro biais du futur)
+  rangDepuisSL?: number;   // 1 = Dernier OB (le plus proche du SL HTF), 2 = Avant-dernier OB, etc.
+}
+
+/**
+ * Calcule les bornes exactes [minPlage .. maxPlage] de la Plage de Recherche HTF
+ * selon le mode choisi par l'utilisateur :
+ * - 'SL_VERS_CLOTURE_B2' : entre SL_HTF et la clôture de B2 (bougie index 0 du Doji)
+ * - 'PLAGE_RANGE_DOJI'   : entre SL_HTF et la borne du Range Doji (Clôture B2 ± AmplitudeDoji)
+ * - 'SL_VERS_TP_HTF'     : toute la plage entre SL_HTF et Grand TP_HTF
+ *
+ * Exemple :
+ * const plage = calculerPlageRechercheHTF(setupHTF, 'SL_VERS_CLOTURE_B2');
+ */
+export function calculerPlageRechercheHTF(
+  setupHTF: Pick<
+    SetupOrchestreSMC,
+    'type' | 'prixSL' | 'prixEntree' | 'distanceSL' | 'borneRangeConfirmation' | 'prixTP'
+  >,
+  plageRecherche: 'SL_VERS_CLOTURE_B2' | 'PLAGE_RANGE_DOJI' | 'SL_VERS_TP_HTF' = 'PLAGE_RANGE_DOJI'
+): {
+  prixSL_HTF: number;
+  borneOpposee: number;
+  minPlage: number;
+  maxPlage: number;
+  labelPlage: string;
+} {
+  const estAchat = setupHTF.type === 'ACHAT';
+  const prixSL_HTF = setupHTF.prixSL;
+
+  let borneOpposee: number;
+  let labelPlage: string;
+
+  if (plageRecherche === 'SL_VERS_CLOTURE_B2') {
+    // Clôture de B2 = bougie à l'index 0 du Doji personnalisé (= setupHTF.prixEntree)
+    borneOpposee = setupHTF.prixEntree;
+    labelPlage = 'SL ➔ Clôture B2';
+  } else if (plageRecherche === 'SL_VERS_TP_HTF') {
+    borneOpposee =
+      setupHTF.prixTP ??
+      setupHTF.borneRangeConfirmation ??
+      (estAchat
+        ? setupHTF.prixEntree + setupHTF.distanceSL * 1.5
+        : setupHTF.prixEntree - setupHTF.distanceSL * 1.5);
+    labelPlage = 'SL ➔ Grand TP';
+  } else {
+    borneOpposee =
+      setupHTF.borneRangeConfirmation ??
+      (estAchat
+        ? setupHTF.prixEntree + setupHTF.distanceSL * 1.5
+        : setupHTF.prixEntree - setupHTF.distanceSL * 1.5);
+    labelPlage = 'Plage Range Doji';
+  }
+
+  return {
+    prixSL_HTF,
+    borneOpposee,
+    minPlage: Math.min(prixSL_HTF, borneOpposee),
+    maxPlage: Math.max(prixSL_HTF, borneOpposee),
+    labelPlage,
+  };
 }
 
 /**
@@ -676,8 +739,21 @@ export function detecterOrderBlocksClassiquesDansPlage(options: {
   typeSetup: 'ACHAT' | 'VENTE';
   prixSL: number;
   prixBorneOpposed: number;
+  maxOrderBlocks?: number;
+  autoriserFallbackBougieB1?: boolean;
+  verifierCassureJusquaIndex?: number;
 }): OrderBlockClassiqueSMC[] {
-  const { bougies, indexDebutScan, indexFinScan, typeSetup, prixSL, prixBorneOpposed } = options;
+  const {
+    bougies,
+    indexDebutScan,
+    indexFinScan,
+    typeSetup,
+    prixSL,
+    prixBorneOpposed,
+    maxOrderBlocks = 4,
+    autoriserFallbackBougieB1 = true,
+    verifierCassureJusquaIndex,
+  } = options;
   if (!bougies || bougies.length < 3) return [];
 
   const estAchat = typeSetup === 'ACHAT';
@@ -686,7 +762,7 @@ export function detecterOrderBlocksClassiquesDansPlage(options: {
 
   const debut = Math.max(0, indexDebutScan);
   const fin = Math.min(bougies.length - 2, indexFinScan);
-  const candidatsBruts: Omit<OrderBlockClassiqueSMC, 'ordreHierarchie' | 'estDernierOB'>[] = [];
+  const candidatsBruts: Omit<OrderBlockClassiqueSMC, 'ordreHierarchie' | 'estDernierOB' | 'rangDepuisSL'>[] = [];
 
   for (let i = debut; i <= fin; i++) {
     const bOB = bougies[i];
@@ -698,11 +774,12 @@ export function detecterOrderBlocksClassiquesDansPlage(options: {
       // Bullish Order Block Classique SMC :
       // Bougie baissière (rouge : close < open) suivie d'une impulsion haussière qui clôture au-dessus du High de la bougie rouge
       const estBougieOpposee = bOB.close < bOB.open;
-      const impulsionCassure =
-        (bImp1.close > bOB.high && bImp1.close > bImp1.open) ||
-        (bImp2 && bImp2.close > bOB.high && bImp2.close > bOB.open);
+      const imp1Valide = bImp1.close > bOB.high && bImp1.close > bImp1.open;
+      const imp2Valide = Boolean(bImp2 && bImp2.close > bOB.high && bImp2.close > bOB.open);
 
-      if (!estBougieOpposee || !impulsionCassure) continue;
+      if (!estBougieOpposee || (!imp1Valide && !imp2Valide)) continue;
+
+      const idxConfOB = imp1Valide ? i + 1 : Math.min(bougies.length - 1, i + 2);
 
       const prixBas = bOB.low;
       const prixHaut = Math.max(bOB.open, bOB.high);
@@ -711,9 +788,18 @@ export function detecterOrderBlocksClassiquesDansPlage(options: {
       // L'Order Block doit se situer dans la plage protégée [prixSL .. maxPlage]
       if (prixBas < minPlage - (maxPlage - minPlage) * 0.05 || prixMedian > maxPlage) continue;
 
-      // Vérifier que cet Order Block n'a pas été cassé par une clôture sous son prixBas jusqu'à indexFinScan
+      const bFvg = i + 2 < bougies.length ? bougies[i + 2] : null;
+      const aFVG = Boolean(bFvg && bFvg.low > bOB.high);
+
+      // Vérifier que cet Order Block n'a pas été cassé par une clôture sous son prixBas jusqu'à l'horizon demandé
+      const horizonCassure = Math.min(
+        bougies.length - 1,
+        verifierCassureJusquaIndex !== undefined
+          ? Math.max(idxConfOB, verifierCassureJusquaIndex)
+          : indexFinScan
+      );
       let estCasse = false;
-      for (let k = i + 2; k <= Math.min(bougies.length - 1, indexFinScan); k++) {
+      for (let k = idxConfOB + 1; k <= horizonCassure; k++) {
         if (bougies[k].close < prixBas) {
           estCasse = true;
           break;
@@ -731,14 +817,17 @@ export function detecterOrderBlocksClassiquesDansPlage(options: {
         tempsDebut: bOB.time,
         tempsFin: bougies[Math.min(bougies.length - 1, indexFinScan)].time,
         estProtege: true,
+        aFVG,
+        indexConfirmationOB: idxConfOB,
       });
     } else {
       // Bearish Order Block Classique SMC :
       // Bougie haussière (verte : close > open) suivie d'une impulsion baissière qui clôture sous le Low de la bougie verte
       const estBougieOpposee = bOB.close > bOB.open;
-      const impulsionCassure =
-        (bImp1.close < bOB.low && bImp1.close < bImp1.open) ||
-        (bImp2 && bImp2.close < bOB.low && bImp2.close < bOB.open);
+      const imp1Valide = bImp1.close < bOB.low && bImp1.close < bImp1.open;
+      const imp2Valide = Boolean(bImp2 && bImp2.close < bOB.low && bImp2.close < bImp2.open);
+      const impulsionCassure = imp1Valide || imp2Valide;
+      const idxConfOB = imp1Valide ? i + 1 : Math.min(bougies.length - 1, i + 2);
 
       if (!estBougieOpposee || !impulsionCassure) continue;
 
@@ -749,9 +838,18 @@ export function detecterOrderBlocksClassiquesDansPlage(options: {
       // L'Order Block doit se situer dans la plage protégée [minPlage .. prixSL]
       if (prixHaut > maxPlage + (maxPlage - minPlage) * 0.05 || prixMedian < minPlage) continue;
 
-      // Vérifier que cet Order Block n'a pas été cassé par une clôture au-dessus de son prixHaut jusqu'à indexFinScan
+      const bFvg = i + 2 < bougies.length ? bougies[i + 2] : null;
+      const aFVG = Boolean(bFvg && bFvg.high < bOB.low);
+
+      // Vérifier que cet Order Block n'a pas été cassé par une clôture au-dessus de son prixHaut jusqu'à l'horizon demandé
+      const horizonCassure = Math.min(
+        bougies.length - 1,
+        verifierCassureJusquaIndex !== undefined
+          ? Math.max(idxConfOB, verifierCassureJusquaIndex)
+          : indexFinScan
+      );
       let estCasse = false;
-      for (let k = i + 2; k <= Math.min(bougies.length - 1, indexFinScan); k++) {
+      for (let k = idxConfOB + 1; k <= horizonCassure; k++) {
         if (bougies[k].close > prixHaut) {
           estCasse = true;
           break;
@@ -769,12 +867,14 @@ export function detecterOrderBlocksClassiquesDansPlage(options: {
         tempsDebut: bOB.time,
         tempsFin: bougies[Math.min(bougies.length - 1, indexFinScan)].time,
         estProtege: true,
+        aFVG,
+        indexConfirmationOB: idxConfOB,
       });
     }
   }
 
-  // Fallback : si aucun OB interne distinct n'est trouvé, la bougie B1 de liquidation du Doji elle-même constitue le Dernier Order Block !
-  if (candidatsBruts.length === 0 && indexFinScan >= 1) {
+  // Fallback : si aucun OB interne distinct n'est trouvé et autorisé, la bougie B1 de liquidation du Doji constitue le Dernier OB
+  if (candidatsBruts.length === 0 && autoriserFallbackBougieB1 && indexFinScan >= 1) {
     const idxDojiB1 = Math.max(0, Math.min(bougies.length - 1, indexFinScan - 3));
     const b1 = bougies[idxDojiB1];
     if (b1) {
@@ -788,22 +888,33 @@ export function detecterOrderBlocksClassiquesDansPlage(options: {
         tempsDebut: b1.time,
         tempsFin: bougies[Math.min(bougies.length - 1, indexFinScan)].time,
         estProtege: true,
+        aFVG: false,
+        indexConfirmationOB: Math.min(bougies.length - 1, idxDojiB1 + 1),
       });
     }
   }
 
-  // Tri hiérarchique :
-  // - En Achat : du plus haut (1er OB rencontré) au plus bas (Dernier OB le plus proche du SL)
-  // - En Vente : du plus bas (1er OB rencontré) au plus haut (Dernier OB le plus proche du SL)
-  candidatsBruts.sort((a, b) => (estAchat ? b.prixBas - a.prixBas : a.prixHaut - b.prixHaut));
+  // Tri hiérarchique depuis le prix actuel vers le SL :
+  // - En Achat : du bord externe le plus haut (#1) au plus bas proche du SL (Dernier OB #N)
+  // - En Vente : du bord externe le plus bas (#1) au plus haut proche du SL (Dernier OB #N)
+  candidatsBruts.sort((a, b) => (estAchat ? b.prixHaut - a.prixHaut : a.prixBas - b.prixBas));
 
-  // Limiter aux 4 meilleurs Order Blocks non chevauchants pour éviter de surcharger le graphique
-  const retenus = candidatsBruts.slice(0, 4);
+  // Si on plafonne à maxOrderBlocks, on conserve toujours le tout dernier élément (le rempart proche du SL)
+  let retenus = candidatsBruts;
+  if (candidatsBruts.length > maxOrderBlocks && maxOrderBlocks >= 2) {
+    const premiers = candidatsBruts.slice(0, maxOrderBlocks - 1);
+    const toutDernier = candidatsBruts[candidatsBruts.length - 1];
+    retenus = [...premiers, toutDernier];
+  } else if (candidatsBruts.length > maxOrderBlocks) {
+    retenus = candidatsBruts.slice(0, maxOrderBlocks);
+  }
 
+  const totalRetenus = retenus.length;
   return retenus.map((ob, idx) => ({
     ...ob,
     ordreHierarchie: idx + 1,
-    estDernierOB: idx === retenus.length - 1,
+    rangDepuisSL: totalRetenus - idx,
+    estDernierOB: idx === totalRetenus - 1,
   }));
 }
 
@@ -2786,16 +2897,15 @@ export function calculerOrchestrateurSMC(
         for (const setupHTF of setupsHTFConfirmes) {
           if (setupHTF.prixTP === undefined) continue;
           const estAchatHTF = setupHTF.type === 'ACHAT';
-          const prixSL_HTF = setupHTF.prixSL;
           const prixTP_HTF = setupHTF.prixTP;
-          const borneRange_HTF =
-            setupHTF.borneRangeConfirmation ??
-            (estAchatHTF
-              ? setupHTF.prixEntree + setupHTF.distanceSL * 1.5
-              : setupHTF.prixEntree - setupHTF.distanceSL * 1.5);
-
-          const minPlageHTF = Math.min(prixSL_HTF, borneRange_HTF);
-          const maxPlageHTF = Math.max(prixSL_HTF, borneRange_HTF);
+          const plageHTF = calculerPlageRechercheHTF(
+            setupHTF,
+            parametres.plageRechercheHTF ?? 'PLAGE_RANGE_DOJI'
+          );
+          const prixSL_HTF = plageHTF.prixSL_HTF;
+          const borneRange_HTF = plageHTF.borneOpposee;
+          const minPlageHTF = plageHTF.minPlage;
+          const maxPlageHTF = plageHTF.maxPlage;
           const tDebutHTFMs = convertirTempsEnMs(setupHTF.tempsDoji);
 
           // Vérifier si le Setup HTF a déjà été clôturé (TP_HTF ou SL_HTF touché) avant la fenêtre visible
@@ -2839,7 +2949,7 @@ export function calculerOrchestrateurSMC(
               ? 'rgba(168, 85, 247, 0.08)'
               : 'rgba(244, 63, 94, 0.08)',
             couleurBordure: estAchatHTF ? '#A855F7' : '#FB7185',
-            label: `🏛️ PLAGE PROTÉGÉE ${tfMaitre.toUpperCase()} (${setupHTF.type}) | Grand TP: ${prixTP_HTF.toFixed(4)}`,
+            label: `🏛️ PLAGE ${tfMaitre.toUpperCase()} [${plageHTF.labelPlage}] (${setupHTF.type}) | Grand TP: ${prixTP_HTF.toFixed(4)}`,
           });
 
           // B. 🎯 Ligne d'Aimant du GRAND TP HTF et du SL Maître HTF
@@ -2913,10 +3023,13 @@ export function calculerOrchestrateurSMC(
             const prixEntreeL = dLTF.close2;
             const petitSLL = dLTF.prixExtreme;
 
-            // Doit être situé à l'intérieur de la Plage Protégée du Setup Maître HTF
+            // Doit être situé à l'intérieur de la Plage choisie du Setup Maître HTF
+            const entreeDansPlage = prixEntreeL >= minPlageHTF && prixEntreeL <= maxPlageHTF;
+            const slDansPlage = petitSLL >= minPlageHTF && petitSLL <= maxPlageHTF;
             const dansPlageHTF =
-              (petitSLL >= minPlageHTF && petitSLL <= maxPlageHTF) ||
-              (prixEntreeL >= minPlageHTF && prixEntreeL <= maxPlageHTF);
+              (parametres.plageRechercheHTF ?? 'PLAGE_RANGE_DOJI') === 'SL_VERS_CLOTURE_B2'
+                ? entreeDansPlage && slDansPlage
+                : entreeDansPlage || slDansPlage;
             if (!dansPlageHTF) continue;
             if (estAchatHTF && prixEntreeL >= prixTP_HTF) continue;
             if (!estAchatHTF && prixEntreeL <= prixTP_HTF) continue;
