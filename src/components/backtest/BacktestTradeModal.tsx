@@ -5,6 +5,7 @@ import { useBacktestStore, type PositionSimulee } from '@/store/backtestStore';
 import { useUIStore } from '@/store';
 import { supabase } from '@/lib/supabase';
 import { cn } from '@/lib/utils';
+import { calculerImpactFraisCourtier } from '@/lib/brokerFees';
 import type { TradeWithSteps } from '@/types';
 
 interface BacktestTradeModalProps {
@@ -45,6 +46,9 @@ export function BacktestTradeModal({
   const ajouterALaFile = useOfflineSyncStore((s) => s.ajouterALaFile);
   const modifierPositionActive = useBacktestStore((s) => s.modifierPositionActive);
   const archiverPositionActive = useBacktestStore((s) => s.archiverPositionActive);
+  const activerFraisCourtier = useBacktestStore((s) => s.activerFraisCourtier);
+  const spreadPips = useBacktestStore((s) => s.spreadPips);
+  const commissionPips = useBacktestStore((s) => s.commissionPips);
   const addToast = useUIStore((s) => s.addToast);
 
   // Stratégie sélectionnée
@@ -90,9 +94,36 @@ export function BacktestTradeModal({
   const rrPrevu = plannedRisk > 0 ? (plannedDiff / plannedRisk).toFixed(2) : '1.00';
 
   const realizedDiff = Math.abs((position.prixSortie || 0) - position.prixEntree);
+  const rrRealiseBrut = position.resultat === 'missed'
+    ? 0
+    : plannedRisk > 0 ? realizedDiff / plannedRisk : 0;
+
+  // Calcul de l'impact réel des frais de courtier (spread + commission) en fraction de R
+  const impactFrais = calculerImpactFraisCourtier({
+    prixEntree: position.prixEntree,
+    stopLoss: position.stopLoss,
+    takeProfit: position.takeProfit,
+    direction: position.direction,
+    paire,
+    spreadPips:
+      position.fraisTotalPips !== undefined
+        ? position.fraisTotalPips
+        : activerFraisCourtier
+          ? spreadPips
+          : 0,
+    commissionPips:
+      position.fraisTotalPips !== undefined
+        ? 0
+        : activerFraisCourtier
+          ? commissionPips
+          : 0,
+  });
+
   const rrRealise = position.resultat === 'missed'
     ? '0.00'
-    : plannedRisk > 0 ? (realizedDiff / plannedRisk).toFixed(2) : '0';
+    : position.resultat === 'loss'
+      ? (-Math.abs(rrRealiseBrut) - impactFrais.coutFraisEnR).toFixed(2)
+      : Math.max(0, rrRealiseBrut - impactFrais.coutFraisEnR).toFixed(2);
 
   // Session de trading calculée
   const timestampUnix = typeof position.dateEntree === 'number'
@@ -467,8 +498,41 @@ export function BacktestTradeModal({
 
             {estCloturee && (
               <div className="flex items-center justify-between pt-1 border-t border-white/5 text-xs text-gray-400">
-                <span>R:R Réalisé : <strong className="text-white font-mono">{rrRealise}R</strong></span>
+                <span>R:R Réalisé {impactFrais.fraisTotalPips > 0 ? 'Net' : ''} : <strong className="text-white font-mono">{rrRealise}R</strong></span>
                 <span>Résultat : <strong className={cn("uppercase", position.resultat === 'missed' ? 'text-amber-400 font-bold' : 'text-white')}>{position.resultat === 'missed' ? '🟡 Missed (Non déclenché)' : position.resultat}</strong></span>
+              </div>
+            )}
+
+            {/* Impact réaliste des frais de courtier (Spread + Commission en R) */}
+            {position.resultat !== 'missed' && impactFrais.fraisTotalPips > 0 && (
+              <div
+                className={cn(
+                  'mt-1 p-2 rounded-lg border text-[11px] space-y-1',
+                  impactFrais.niveauAlerte === 'DANGER'
+                    ? 'bg-rose-500/10 border-rose-500/35 text-rose-200'
+                    : impactFrais.niveauAlerte === 'ATTENTION'
+                      ? 'bg-amber-500/10 border-amber-500/35 text-amber-200'
+                      : 'bg-emerald-500/10 border-emerald-500/25 text-emerald-200'
+                )}
+              >
+                <div className="flex items-center justify-between gap-2 font-mono text-[10.5px]">
+                  <span>
+                    SL : <strong>{impactFrais.tailleStopLossPips}p</strong> · Frais :{' '}
+                    <strong>{impactFrais.fraisTotalPips}p</strong>
+                  </span>
+                  <span>
+                    Coût : <strong>-{impactFrais.coutFraisEnR.toFixed(2)}R</strong>
+                    {!estCloturee && (
+                      <> · Net : <strong>{impactFrais.rrNet.toFixed(2)}R</strong></>
+                    )}
+                  </span>
+                </div>
+                {impactFrais.niveauAlerte !== 'OK' && (
+                  <p className="text-[10px] leading-snug opacity-95">
+                    {impactFrais.niveauAlerte === 'DANGER' ? '🚨 ' : '⚠️ '}
+                    {impactFrais.messageAlerte}
+                  </p>
+                )}
               </div>
             )}
           </div>

@@ -6,6 +6,16 @@ import {
   executerSimulationOrchestrateurSMC,
   executerTournoiVariantesFractales,
 } from '@/lib/bot/simulateurOrchestrateurSMC';
+import {
+  executerSimulationBot1MacroFractal,
+  type ModeEntreeGroupe1,
+  type ModeEntreeGroupe2,
+} from '@/lib/indicators/favoris/bot1MacroFractal';
+import { executerSimulationBot2PortefeuillePrix } from '@/lib/indicators/favoris/bot2PortefeuillePrix';
+import {
+  recupererIndicateursStockes,
+  sauvegarderIndicateurStocke,
+} from '@/lib/indicators/indicatorEngine';
 import { useUIStore } from '@/store';
 import { useLocalDatabase } from '@/store/useLocalDatabase';
 import { cn } from '@/lib/utils';
@@ -72,6 +82,7 @@ export function BotBacktestWorkspace() {
   const setTimeframeSauvegarde = useBacktestStore((s) => s.setTimeframeSauvegarde);
   const lancerRestaurationContexte = useBacktestStore((s) => s.lancerRestaurationContexte);
   const demarrerTesteurVisuelBot = useBacktestStore((s) => s.demarrerTesteurVisuelBot);
+  const chargerScriptsIndicateurs = useBacktestStore((s) => s.chargerScriptsIndicateurs);
   const couperReplayAIndex = useBacktestStore((s) => s.couperReplayAIndex);
   const setEstEnLecture = useBacktestStore((s) => s.setEstEnLecture);
 
@@ -105,11 +116,36 @@ export function BotBacktestWorkspace() {
     return sessions.length > 0 ? sessions[0] : null;
   }, [sessions, sessionActiveId]);
 
+  // ─── Sélecteur du Moteur de Bot (Orchestrateur SMC vs Bot 1 Macro vs Bot 2 Prix) ───
+  const [moteurBotActif, setMoteurBotActif] = useState<'ORCHESTRATEUR_SMC' | 'BOT1_MACRO' | 'BOT2_PRIX'>('BOT1_MACRO');
+
+  // Réglages simples de Bot 1 — Macro-Fractal
+  // Paramètres Bot 1 — Architecture en 3 Sections (Biais -> Entrée & R:R -> Pendant la Guerre)
+  const [bot1ActiverUS2Y, setBot1ActiverUS2Y] = useState<boolean>(true);
+  const [bot1ActiverVIX, setBot1ActiverVIX] = useState<boolean>(true);
+  const [bot1ActiverEurUs, setBot1ActiverEurUs] = useState<boolean>(true);
+  const [bot1ModeGroupe1, setBot1ModeGroupe1] = useState<ModeEntreeGroupe1>('MICRO_RETEST_25_TP25R');
+  const [bot1ModeGroupe2, setBot1ModeGroupe2] = useState<ModeEntreeGroupe2>('FRACTIONNE_50_OB');
+  const [bot1FenetreG1, setBot1FenetreG1] = useState<number>(5);
+  const [bot1FenetreG2, setBot1FenetreG2] = useState<number>(1);
+  const [bot1RRCibleD1, setBot1RRCibleD1] = useState<number>(2.0);
+  const [bot1DureeMaxG1, setBot1DureeMaxG1] = useState<number>(20);
+  const [bot1DureeMaxG2, setBot1DureeMaxG2] = useState<number>(10);
+
+  // Réglages simples de Bot 2 — Portefeuille Prix Décorrélé
+  const [bot2ActiverConnors, setBot2ActiverConnors] = useState<boolean>(true);
+  const [bot2ActiverSMC, setBot2ActiverSMC] = useState<boolean>(true);
+  const [bot2SeuilRSI, setBot2SeuilRSI] = useState<number>(10);
+  const [bot2SwingSMC, setBot2SwingSMC] = useState<number>(8);
+  const [bot2CoussinSL, setBot2CoussinSL] = useState<number>(10);
+
   // ─── Paramètres de configuration du Bot ─────────────────────────────────
   const [palierTPVise, setPalierTPVise] = useState<'AUTO' | 'TP1' | 'TP2' | 'TP3'>('TP1');
   const [typeChevauchement, setTypeChevauchement] = useState<TypeChevauchementUOP>('CORPS_ET_MECHES');
   const [capitalInitial, setCapitalInitial] = useState<number>(10000);
   const [risquePourcent, setRisquePourcent] = useState<number>(1.0);
+  const [spreadPips, setSpreadPips] = useState<number>(1.0);
+  const [commissionPips, setCommissionPips] = useState<number>(0.0);
 
   // ─── 🔬 Mode Fractal Multi-Timeframe (Architecture Modulaire 3 Couches) ───
   const [activerModeFractal, setActiverModeFractal] = useState<boolean>(false);
@@ -262,33 +298,165 @@ export function BotBacktestWorkspace() {
     setEnSimulation(true);
 
     try {
-      const tfSession = activerModeFractal
-        ? `${timeframeHTFFractal.toUpperCase()}➔${tfExecutionFractal.toUpperCase()}`
-        : timeframeActuel;
+      let rapport;
+      let tfSession = timeframeActuel;
 
-      const rapport = executerSimulationOrchestrateurSMC(donneesCompletes, {
-        capitalInitial,
-        risquePourcent,
-        paire: paireActuelle,
-        timeframe: timeframeActuel,
-        donneesM1: donneesM1 && donneesM1.length > 0 ? donneesM1 : donneesCompletes,
-        modeFractal: construireOptionsModeFractal(),
-        parametresSMC: construireParametresSMC(),
-      });
+      if (moteurBotActif === 'BOT1_MACRO') {
+        const utiliseH1 =
+          bot1ModeGroupe1 === 'DIRECT_H1_6B' ||
+          bot1ModeGroupe1 === 'MICRO_RETEST_25_TP25R' ||
+          bot1ModeGroupe2 === 'BOS_H1_APRES_H4' ||
+          bot1ModeGroupe2 === 'FRACTIONNE_50_OB';
+        tfSession = utiliseH1 ? 'D1➔H4➔H1' : 'D1➔H4';
+        rapport = executerSimulationBot1MacroFractal(donneesCompletes, {
+          donneesM1: donneesM1 && donneesM1.length > 200 ? donneesM1 : undefined,
+          paire: paireActuelle,
+          timeframe: timeframeActuel,
+          capitalInitial,
+          risquePourcent,
+          spreadPips,
+          commissionPips,
+          parametresBot1: {
+            activerUS2YFade: bot1ActiverUS2Y,
+            activerVIXPanique: bot1ActiverVIX,
+            activerEcartEurUs2Y: bot1ActiverEurUs,
+            modeEntreeGroupe1: bot1ModeGroupe1,
+            modeEntreeGroupe2: bot1ModeGroupe2,
+            fenetreRechercheJours: bot1FenetreG1,
+            fenetreRechercheVixJours: bot1FenetreG2,
+            rrCibleD1: bot1RRCibleD1,
+            dureeMaxTradeJours: bot1DureeMaxG1,
+            dureeMaxTradeVixJours: bot1DureeMaxG2,
+          },
+        });
+      } else if (moteurBotActif === 'BOT2_PRIX') {
+        tfSession = 'D1+H4';
+        rapport = executerSimulationBot2PortefeuillePrix(donneesCompletes, {
+          donneesM1: donneesM1 && donneesM1.length > 200 ? donneesM1 : undefined,
+          paire: paireActuelle,
+          timeframe: timeframeActuel,
+          capitalInitial,
+          risquePourcent,
+          spreadPips,
+          commissionPips,
+          parametresBot2: {
+            activerConnorsD1: bot2ActiverConnors,
+            activerSMCSimpleH4: bot2ActiverSMC,
+            seuilRSIConnors: bot2SeuilRSI,
+            swingLengthSMC: bot2SwingSMC,
+            coussinSLSMCPourcent: bot2CoussinSL,
+          },
+        });
+      } else {
+        tfSession = activerModeFractal
+          ? `${timeframeHTFFractal.toUpperCase()}➔${tfExecutionFractal.toUpperCase()}`
+          : timeframeActuel;
+
+        rapport = executerSimulationOrchestrateurSMC(donneesCompletes, {
+          capitalInitial,
+          risquePourcent,
+          paire: paireActuelle,
+          timeframe: timeframeActuel,
+          donneesM1: donneesM1 && donneesM1.length > 0 ? donneesM1 : donneesCompletes,
+          modeFractal: construireOptionsModeFractal(),
+          parametresSMC: construireParametresSMC(),
+          spreadPips,
+          commissionPips,
+        });
+      }
 
       const nouvelleSession = enregistrerRapportSimulation(rapport, paireActuelle, tfSession);
 
       addToast(
-        `✅ Simulation terminée : ${nouvelleSession.totalTrades} trades exécutés (Win Rate : ${nouvelleSession.winratePourcentage}%)`,
+        `✅ Simulation terminée : ${nouvelleSession.totalTrades} trades exécutés (Win Rate : ${nouvelleSession.winratePourcentage}% · PF : ${nouvelleSession.profitFactor})`,
         'success'
       );
-      setOngletVue(activerModeFractal ? 'analytics' : 'journal');
+      setOngletVue(moteurBotActif === 'ORCHESTRATEUR_SMC' && activerModeFractal ? 'analytics' : 'journal');
     } catch (erreur) {
       console.error('❌ [BotBacktest] Erreur exécution simulation :', erreur);
       addToast('Erreur lors de la simulation du bot.', 'error');
     } finally {
       setEnSimulation(false);
     }
+  };
+
+  // ─── Action : Ouvrir Bot 1 ou Bot 2 directement sur le graphique Replay ──
+  const ouvrirBotVisuelSurReplay = (cible: 'BOT1_MACRO' | 'BOT2_PRIX') => {
+    if (!donneesCompletes || donneesCompletes.length < 30) {
+      addToast('⚠️ Chargez d\'abord les bougies ci-dessus avant d\'ouvrir le Replay visuel.', 'info');
+      return;
+    }
+
+    const idScriptCible =
+      cible === 'BOT1_MACRO' ? 'script-bot1-macro-fractal' : 'script-bot2-portefeuille-prix';
+
+    // Met à jour la visibilité et les réglages de l'indicateur du bot sélectionné
+    const scripts = recupererIndicateursStockes();
+    for (const s of scripts) {
+      if (s.id === 'script-bot1-macro-fractal' || s.id === 'script-bot2-portefeuille-prix') {
+        const estCible = s.id === idScriptCible;
+        const nouveauxParams =
+          cible === 'BOT1_MACRO' && estCible
+            ? {
+                ...s.parametres,
+                activerUS2YFade: bot1ActiverUS2Y,
+                activerVIXPanique: bot1ActiverVIX,
+                activerEcartEurUs2Y: bot1ActiverEurUs,
+                modeEntreeGroupe1: bot1ModeGroupe1,
+                modeEntreeGroupe2: bot1ModeGroupe2,
+                fenetreRechercheJours: bot1FenetreG1,
+                fenetreRechercheVixJours: bot1FenetreG2,
+                rrCibleD1: bot1RRCibleD1,
+                dureeMaxTradeJours: bot1DureeMaxG1,
+                dureeMaxTradeVixJours: bot1DureeMaxG2,
+                spreadFraisPips: spreadPips,
+                commissionPips,
+              }
+            : cible === 'BOT2_PRIX' && estCible
+              ? {
+                  ...s.parametres,
+                  activerConnorsD1: bot2ActiverConnors,
+                  activerSMCSimpleH4: bot2ActiverSMC,
+                  seuilRSIConnors: bot2SeuilRSI,
+                  swingLengthSMC: bot2SwingSMC,
+                  coussinSLSMCPourcent: bot2CoussinSL,
+                  spreadFraisPips: spreadPips,
+                  commissionPips,
+                }
+              : s.parametres;
+
+        sauvegarderIndicateurStocke({
+          ...s,
+          visibleSurGraphique: estCible,
+          parametres: nouveauxParams,
+          misAJourLe: new Date().toISOString(),
+        });
+      }
+    }
+    chargerScriptsIndicateurs();
+
+    // Passe le graphique en H1 (pour les entrées LTF H1 de Bot 1) ou H4 si on dispose de M1
+    if (donneesM1 && donneesM1.length > 200) {
+      const tfCibleReplay =
+        cible === 'BOT1_MACRO' &&
+        (bot1ModeGroupe1 === 'DIRECT_H1_6B' ||
+          bot1ModeGroupe1 === 'MICRO_RETEST_25_TP25R' ||
+          bot1ModeGroupe2 === 'BOS_H1_APRES_H4' ||
+          bot1ModeGroupe2 === 'FRACTIONNE_50_OB')
+          ? '1h'
+          : '4h';
+      const bougiesReplay = agregerBougies(donneesM1, tfCibleReplay);
+      if (bougiesReplay.length > 30) {
+        chargerDonneesDansStore(bougiesReplay, paireActuelle);
+        setTimeframeSauvegarde(tfCibleReplay);
+      }
+    }
+
+    addToast(
+      `👁️ ${cible === 'BOT1_MACRO' ? 'Bot 1 — Macro-Fractal' : 'Bot 2 — Portefeuille Prix'} activé sur le graphique Replay !`,
+      'success'
+    );
+    setSearchParams({ mode: 'manuel' });
   };
 
   // ─── Action : Lancer le Tournoi Comparatif des 6 Variantes Fractales ─────
@@ -308,6 +476,8 @@ export function BotBacktestWorkspace() {
         donneesM1: donneesM1 && donneesM1.length > 0 ? donneesM1 : donneesCompletes,
         modeFractal: construireOptionsModeFractal(),
         parametresSMC: construireParametresSMC(),
+        spreadPips,
+        commissionPips,
       });
       setResultatsTournoi(resultats);
       setOngletVue('analytics');
@@ -366,6 +536,8 @@ export function BotBacktestWorkspace() {
       filtreZoneOB: filtreZoneOBFractal,
       capitalInitial,
       risquePourcent,
+      spreadPips,
+      commissionPips,
       pauseAutoSurSetupHTF: false,
       pauseAutoSurTradeLTF: false,
       parametresSMC: construireParametresSMC(),
@@ -610,19 +782,348 @@ export function BotBacktestWorkspace() {
 
       {/* ─── Panneau 2 : Configuration du Bot & Simulation ──────────────────── */}
       <div className="bg-surface border border-border rounded-xl p-4 md:p-5 shadow-sm space-y-4">
-        <div className="flex items-center justify-between border-b border-border/60 pb-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-border/60 pb-3">
           <div className="flex items-center gap-2">
             <span className="text-base">⚙️</span>
             <h2 className="text-sm font-semibold uppercase tracking-wider text-txt">
-              Paramètres du Backtest Algorithmique
+              Choix & Paramètres du Bot Algorithmique
             </h2>
           </div>
           <span className="text-xs text-txt3">
-            Algorithme actif : <strong className="text-txt font-semibold">Doji Étoile + Shved S/R + UOP</strong>
+            Moteur actif :{' '}
+            <strong className="text-txt font-semibold">
+              {moteurBotActif === 'BOT1_MACRO'
+                ? '🤖 Bot 1 — Macro-Fractal (US 2Y + VIX + SMC H4)'
+                : moteurBotActif === 'BOT2_PRIX'
+                  ? '🤖 Bot 2 — Portefeuille Prix (Connors D1 + SMC V2 Simple)'
+                  : "👑 Chef d'Orchestre SMC (Doji + Shved + UOP)"}
+            </strong>
           </span>
         </div>
 
-        {/* ─── Sélecteur de Fréquence des Setups SMC (Répond à la rareté des positions) ─── */}
+        {/* Sélecteur des 3 Bots */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+          <button
+            type="button"
+            onClick={() => setMoteurBotActif('BOT1_MACRO')}
+            className={cn(
+              'p-3 rounded-xl border text-left transition-all cursor-pointer space-y-1',
+              moteurBotActif === 'BOT1_MACRO'
+                ? 'bg-emerald-500/15 border-emerald-500 text-txt shadow-xs'
+                : 'bg-bg/60 border-border text-txt2 hover:bg-surface2'
+            )}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold">🤖 Bot 1 — Macro-Fractal</span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-semibold">
+                Option A
+              </span>
+            </div>
+            <p className="text-[11px] text-txt3 leading-snug">
+              Étage 1 Macro Quotidien (US 2Y + VIX + Écart 2Y) ➔ Étage 2 Mini-BOS SMC H4. Données 2000–2026 incluses.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMoteurBotActif('BOT2_PRIX')}
+            className={cn(
+              'p-3 rounded-xl border text-left transition-all cursor-pointer space-y-1',
+              moteurBotActif === 'BOT2_PRIX'
+                ? 'bg-blue-500/15 border-blue-500 text-txt shadow-xs'
+                : 'bg-bg/60 border-border text-txt2 hover:bg-surface2'
+            )}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold">🤖 Bot 2 — Portefeuille Prix</span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-500/20 text-blue-400 font-semibold">
+                Option B
+              </span>
+            </div>
+            <p className="text-[11px] text-txt3 leading-snug">
+              100 % autonome sur le prix : Connors RSI(2) D1 (haut Winrate) + SMC Vague 2 Simple H4 (gros R:R).
+            </p>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMoteurBotActif('ORCHESTRATEUR_SMC')}
+            className={cn(
+              'p-3 rounded-xl border text-left transition-all cursor-pointer space-y-1',
+              moteurBotActif === 'ORCHESTRATEUR_SMC'
+                ? 'bg-accent/15 border-accent text-txt shadow-xs'
+                : 'bg-bg/60 border-border text-txt2 hover:bg-surface2'
+            )}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold">👑 Chef d'Orchestre SMC</span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-surface2 text-txt3 font-semibold">
+                Classique
+              </span>
+            </div>
+            <p className="text-[11px] text-txt3 leading-snug">
+              Doji Étoile + Shved S/R + UOP + Mode Fractal HTF➔LTF et Tournoi 6 variantes.
+            </p>
+          </button>
+        </div>
+
+        {/* ─── Panneau dédié BOT 1 v2.0 — Architecture en 3 Sections Claires ─── */}
+        {moteurBotActif === 'BOT1_MACRO' && (
+          <div className="bg-emerald-950/15 border border-emerald-500/30 rounded-xl p-3.5 space-y-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-emerald-500/20">
+              <div>
+                <span className="text-xs font-bold text-emerald-300">
+                  🤖 Bot 1 v2.0 — Architecture Modulaire en Sections (Groupe 1 Majeures USD · Groupe 2 VIX JPY)
+                </span>
+                <p className="text-[11px] text-txt3 mt-0.5">
+                  Chaque étape a un rôle clair : 1) Biais directionnel haut WR ➔ 2) Entrée LTF & R:R optimisé ➔ 3) Gestion Pendant la Guerre.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => ouvrirBotVisuelSurReplay('BOT1_MACRO')}
+                disabled={!donneesCompletes || donneesCompletes.length < 30}
+                className="px-3 py-1.5 rounded-lg text-xs font-bold bg-emerald-600 hover:bg-emerald-500 text-white disabled:opacity-50 transition-all cursor-pointer flex items-center gap-1.5 self-start sm:self-auto shrink-0"
+              >
+                <span>👁️</span>
+                <span>Backtester Bot 1 Visuellement (Replay)</span>
+              </button>
+            </div>
+
+            {/* 🧭 SECTION 1 — Détermination du Biais */}
+            <div className="bg-surface/70 border border-border/70 rounded-lg p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                  🧭 Section 1 — Détermination du Biais (Étage 1 Macro · Direction à haut Win-Rate)
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs">
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bot1ActiverUS2Y}
+                    onChange={(e) => setBot1ActiverUS2Y(e.target.checked)}
+                    className="accent-emerald-500"
+                  />
+                  <span>⚡ Groupe 1 : US 2Y Fade (6 Majeures USD)</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bot1ActiverEurUs}
+                    onChange={(e) => setBot1ActiverEurUs(e.target.checked)}
+                    className="accent-emerald-500"
+                  />
+                  <span>📈 Groupe 1 : Écart 2Y EUR-US (EURUSD)</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bot1ActiverVIX}
+                    onChange={(e) => setBot1ActiverVIX(e.target.checked)}
+                    className="accent-emerald-500"
+                  />
+                  <span>🚨 Groupe 2 : Panique VIX (AUDJPY · GBPJPY · CADJPY)</span>
+                </label>
+              </div>
+            </div>
+
+            {/* 🎯 SECTION 2 — Raffinage d'Entrée & Réduction du SL */}
+            <div className="bg-surface/70 border border-border/70 rounded-lg p-3 space-y-2.5">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-sky-300 block">
+                🎯 Section 2 — Raffinage d'Entrée & Réduction du SL (Étage 2 · Améliorer le R:R en conservant le Win-Rate)
+              </span>
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-txt2">Entrée Groupe 1 (Majeures USD)</label>
+                  <select
+                    value={bot1ModeGroupe1}
+                    onChange={(e) => setBot1ModeGroupe1(e.target.value as ModeEntreeGroupe1)}
+                    className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                  >
+                    <option value="MICRO_RETEST_25_TP25R">🏆 Micro-Retest 25% + TP 2.5R (WR 33.6% · G/DD 5.55)</option>
+                    <option value="DIRECT_H1_6B">🔥 Direct H1 BOS 6b (SL -41% · R:R 7.82)</option>
+                    <option value="MINI_BOS_H4">Mini-BOS H4 Classique (Grand TP D1)</option>
+                    <option value="D1_DIRECT">Entrée D1 Directe (Open J+1)</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-txt2">Entrée Groupe 2 (VIX JPY pures)</label>
+                  <select
+                    value={bot1ModeGroupe2}
+                    onChange={(e) => setBot1ModeGroupe2(e.target.value as ModeEntreeGroupe2)}
+                    className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                  >
+                    <option value="FRACTIONNE_50_OB">🏆 Fractionné 50% Marché + 50% OB (WR 47.5% · PF 1.81)</option>
+                    <option value="BOS_H1_APRES_H4">🔥 Setup/Setup : BOS H1 après H4 (SL -42% · PF 1.99)</option>
+                    <option value="MINI_BOS_H4">Mini-BOS H4 Classique (24h)</option>
+                    <option value="D1_DIRECT">Entrée D1 Directe (Open J+1)</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-txt2">Fenêtre Entrée G1 (jours)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={7}
+                    step={1}
+                    value={bot1FenetreG1}
+                    onChange={(e) => setBot1FenetreG1(Math.max(1, Number(e.target.value) || 5))}
+                    className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-txt2">Fenêtre Entrée G2 VIX (jours)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={5}
+                    step={1}
+                    value={bot1FenetreG2}
+                    onChange={(e) => setBot1FenetreG2(Math.max(1, Number(e.target.value) || 1))}
+                    className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* ⚔️ SECTION 3 — Gestion Pendant la Guerre */}
+            <div className="bg-surface/70 border border-border/70 rounded-lg p-3 space-y-2.5">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300 block">
+                ⚔️ Section 3 — Gestion Pendant la Guerre (Objectifs TP & Durées Max par Groupe)
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-txt2">Grand TP D1 (multiple SL D1)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={4}
+                    step={0.5}
+                    value={bot1RRCibleD1}
+                    onChange={(e) => setBot1RRCibleD1(Number(e.target.value) || 2.0)}
+                    className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-txt2">Durée Max G1 — Majeures (jours)</label>
+                  <input
+                    type="number"
+                    min={5}
+                    max={35}
+                    step={1}
+                    value={bot1DureeMaxG1}
+                    onChange={(e) => setBot1DureeMaxG1(Math.max(5, Number(e.target.value) || 20))}
+                    className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-txt2">Durée Max G2 — VIX JPY (jours)</label>
+                  <input
+                    type="number"
+                    min={3}
+                    max={25}
+                    step={1}
+                    value={bot1DureeMaxG2}
+                    onChange={(e) => setBot1DureeMaxG2(Math.max(3, Number(e.target.value) || 10))}
+                    className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ─── Panneau dédié BOT 2 — Portefeuille Prix ─── */}
+        {moteurBotActif === 'BOT2_PRIX' && (
+          <div className="bg-blue-950/15 border border-blue-500/30 rounded-xl p-3.5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <span className="text-xs font-bold text-blue-300">
+                ⚙️ Réglages Bot 2 — Portefeuille Prix (Chargez 3 à 5 ans pour activer l'EMA 200 D1)
+              </span>
+              <button
+                type="button"
+                onClick={() => ouvrirBotVisuelSurReplay('BOT2_PRIX')}
+                disabled={!donneesCompletes || donneesCompletes.length < 30}
+                className="px-3 py-1.5 rounded-lg text-xs font-bold bg-blue-600 hover:bg-blue-500 text-white disabled:opacity-50 transition-all cursor-pointer flex items-center gap-1.5 self-start sm:self-auto"
+              >
+                <span>👁️</span>
+                <span>Backtester Bot 2 Visuellement (Replay)</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <div className="flex flex-col justify-center gap-2">
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bot2ActiverConnors}
+                    onChange={(e) => setBot2ActiverConnors(e.target.checked)}
+                    className="accent-blue-500"
+                  />
+                  <span>📈 Connors RSI(2) D1</span>
+                </label>
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bot2ActiverSMC}
+                    onChange={(e) => setBot2ActiverSMC(e.target.checked)}
+                    className="accent-blue-500"
+                  />
+                  <span>🛡️ SMC V2 Simple H4</span>
+                </label>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-medium text-txt2">Seuil RSI(2) Connors</label>
+                <input
+                  type="number"
+                  min={2}
+                  max={25}
+                  step={1}
+                  value={bot2SeuilRSI}
+                  onChange={(e) => setBot2SeuilRSI(Number(e.target.value) || 10)}
+                  className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-medium text-txt2">Swing Pivots SMC</label>
+                <input
+                  type="number"
+                  min={3}
+                  max={16}
+                  step={1}
+                  value={bot2SwingSMC}
+                  onChange={(e) => setBot2SwingSMC(Number(e.target.value) || 8)}
+                  className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-medium text-txt2">Coussin SL SMC (% OB)</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={30}
+                  step={5}
+                  value={bot2CoussinSL}
+                  onChange={(e) => setBot2CoussinSL(Number(e.target.value) || 10)}
+                  className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ─── Sélecteur de Fréquence des Setups SMC (visible uniquement pour Chef d'Orchestre SMC) ─── */}
+        {moteurBotActif === 'ORCHESTRATEUR_SMC' && (
+        <>
         <div className="bg-bg/60 border border-border/80 rounded-xl p-3.5 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div className="flex items-center gap-2">
@@ -984,9 +1485,12 @@ export function BotBacktestWorkspace() {
             </div>
           )}
         </div>
+        </>
+        )}
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-          {/* 1. Palier TP Visé */}
+          {/* 1. Palier TP Visé (spécifique Chef d'Orchestre SMC) */}
+          {moteurBotActif === 'ORCHESTRATEUR_SMC' && (
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-txt2 flex items-center justify-between">
               <span>Palier TP Cible</span>
@@ -1010,8 +1514,10 @@ export function BotBacktestWorkspace() {
                 : `Vise le palier ${palierTPVise} pour de plus grands ratios R:R.`}
             </p>
           </div>
+          )}
 
-          {/* 2. Poids du chevauchement UOP */}
+          {/* 2. Poids du chevauchement UOP (spécifique Chef d'Orchestre SMC) */}
+          {moteurBotActif === 'ORCHESTRATEUR_SMC' && (
           <div className="space-y-1.5">
             <label className="text-xs font-medium text-txt2">
               Pondération UOP (Corps vs Mèches)
@@ -1029,6 +1535,7 @@ export function BotBacktestWorkspace() {
               Le mode pondéré filtre les faux chevauchements causés par de simples mèches isolées.
             </p>
           </div>
+          )}
 
           {/* 3. Capital Initial ($) */}
           <div className="space-y-1.5">
@@ -1062,6 +1569,44 @@ export function BotBacktestWorkspace() {
             />
             <p className="text-[10px] text-txt3">Pourcentage du capital risqué sur chaque position (1R).</p>
           </div>
+
+          {/* 5. Spread Courtier réaliste (pips) */}
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-txt2">
+              Spread Courtier (pips)
+            </label>
+            <input
+              type="number"
+              min={0}
+              max={50}
+              step={0.1}
+              value={spreadPips}
+              onChange={(e) => setSpreadPips(Math.max(0, Number(e.target.value) || 0))}
+              className="w-full bg-bg border border-border rounded-lg px-3 py-2 text-xs font-medium text-txt outline-none focus:border-accent transition-colors"
+            />
+            <p className="text-[10px] text-txt3">
+              Déduit en fraction de R sur chaque trade (ex: 1 pip sur SL 7p = -0.14R, sur SL 47p = -0.02R).
+            </p>
+          </div>
+
+          {/* 6. Commission Courtier (pips équivalents) */}
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium text-txt2">
+              Commission Aller-Retour (pips)
+            </label>
+            <input
+              type="number"
+              min={0}
+              max={50}
+              step={0.1}
+              value={commissionPips}
+              onChange={(e) => setCommissionPips(Math.max(0, Number(e.target.value) || 0))}
+              className="w-full bg-bg border border-border rounded-lg px-3 py-2 text-xs font-medium text-txt outline-none focus:border-accent transition-colors"
+            />
+            <p className="text-[10px] text-txt3">
+              Optionnel : ex. 0.7 pip équivalent pour un compte ECN/Raw à 7 $/lot.
+            </p>
+          </div>
         </div>
 
         {/* Bouton de déclenchement principal */}
@@ -1074,7 +1619,7 @@ export function BotBacktestWorkspace() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto">
-            {activerModeFractal && (
+            {moteurBotActif === 'ORCHESTRATEUR_SMC' && activerModeFractal && (
               <button
                 id="btn-tournoi-variantes-fractal"
                 type="button"
@@ -1093,22 +1638,42 @@ export function BotBacktestWorkspace() {
               </button>
             )}
 
-            <button
-              id="btn-lancer-backtest-visuel-mt5"
-              type="button"
-              onClick={lancerBacktestVisuelStyleMT5}
-              disabled={enSimulation || !donneesCompletes || donneesCompletes.length < 30}
-              className={cn(
-                'w-full sm:w-auto px-5 py-2.5 rounded-lg text-xs md:text-sm font-bold transition-all flex items-center justify-center gap-2 shadow-sm border cursor-pointer',
-                enSimulation || !donneesCompletes || donneesCompletes.length < 30
-                  ? 'bg-surface2 text-txt3 cursor-not-allowed border border-border'
-                  : 'bg-purple-600 hover:bg-purple-500 text-white border-purple-400 shadow-purple-500/20 hover:shadow-md'
-              )}
-              title="Ouvre le graphique Replay style Strategy Tester MT5 : voyez les bougies défiler, les plages H4, les Order Blocks M15, les positions TradingView et changez de Timeframe en direct !"
-            >
-              <span className="text-base">🎬</span>
-              <span>Backtest Visuel (Style MT5)</span>
-            </button>
+            {moteurBotActif === 'ORCHESTRATEUR_SMC' ? (
+              <button
+                id="btn-lancer-backtest-visuel-mt5"
+                type="button"
+                onClick={lancerBacktestVisuelStyleMT5}
+                disabled={enSimulation || !donneesCompletes || donneesCompletes.length < 30}
+                className={cn(
+                  'w-full sm:w-auto px-5 py-2.5 rounded-lg text-xs md:text-sm font-bold transition-all flex items-center justify-center gap-2 shadow-sm border cursor-pointer',
+                  enSimulation || !donneesCompletes || donneesCompletes.length < 30
+                    ? 'bg-surface2 text-txt3 cursor-not-allowed border border-border'
+                    : 'bg-purple-600 hover:bg-purple-500 text-white border-purple-400 shadow-purple-500/20 hover:shadow-md'
+                )}
+                title="Ouvre le graphique Replay style Strategy Tester MT5 : voyez les bougies défiler, les plages H4, les Order Blocks M15, les positions TradingView et changez de Timeframe en direct !"
+              >
+                <span className="text-base">🎬</span>
+                <span>Backtest Visuel (Style MT5)</span>
+              </button>
+            ) : (
+              <button
+                id="btn-lancer-backtest-visuel-bot12"
+                type="button"
+                onClick={() => ouvrirBotVisuelSurReplay(moteurBotActif)}
+                disabled={enSimulation || !donneesCompletes || donneesCompletes.length < 30}
+                className={cn(
+                  'w-full sm:w-auto px-5 py-2.5 rounded-lg text-xs md:text-sm font-bold transition-all flex items-center justify-center gap-2 shadow-sm border cursor-pointer',
+                  enSimulation || !donneesCompletes || donneesCompletes.length < 30
+                    ? 'bg-surface2 text-txt3 cursor-not-allowed border border-border'
+                    : moteurBotActif === 'BOT1_MACRO'
+                      ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-400 shadow-emerald-500/20 hover:shadow-md'
+                      : 'bg-blue-600 hover:bg-blue-500 text-white border-blue-400 shadow-blue-500/20 hover:shadow-md'
+                )}
+              >
+                <span className="text-base">👁️</span>
+                <span>Backtest Visuel sur Graphique Replay</span>
+              </button>
+            )}
 
             <button
               id="btn-lancer-backtest-bot"
@@ -1262,6 +1827,74 @@ export function BotBacktestWorkspace() {
           </p>
         </div>
       )}
+
+      {/* ─── Bandeau Diagnostic Frais Courtier (Impact Spread/Commission en R) ─ */}
+      {sessionActive &&
+        sessionActive.fraisTotalPips !== undefined &&
+        sessionActive.fraisTotalPips > 0 &&
+        sessionActive.messageAlerteFrais && (
+          <div
+            className={cn(
+              'rounded-xl border p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs',
+              sessionActive.niveauAlerteFrais === 'DANGER'
+                ? 'bg-rose-500/10 border-rose-500/40 text-rose-200'
+                : sessionActive.niveauAlerteFrais === 'ATTENTION'
+                  ? 'bg-amber-500/10 border-amber-500/40 text-amber-200'
+                  : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+            )}
+          >
+            <div className="space-y-1">
+              <div className="font-bold flex items-center gap-1.5">
+                <span>
+                  {sessionActive.niveauAlerteFrais === 'DANGER'
+                    ? '🚨'
+                    : sessionActive.niveauAlerteFrais === 'ATTENTION'
+                      ? '⚠️'
+                      : '✅'}
+                </span>
+                <span>
+                  Impact réaliste des frais courtier ({sessionActive.fraisTotalPips} pip
+                  {sessionActive.fraisTotalPips > 1 ? 's' : ''})
+                </span>
+              </div>
+              <p className="text-[11px] opacity-90 leading-relaxed">
+                {sessionActive.messageAlerteFrais}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0 font-mono text-[11px]">
+              {sessionActive.stopLossMedianPips !== undefined && (
+                <span className="px-2 py-1 rounded-md bg-black/25 border border-white/10">
+                  SL médian : <strong>{sessionActive.stopLossMedianPips}p</strong>
+                </span>
+              )}
+              {sessionActive.coutMoyenFraisEnR !== undefined && (
+                <span className="px-2 py-1 rounded-md bg-black/25 border border-white/10">
+                  Coût/trade : <strong>-{sessionActive.coutMoyenFraisEnR.toFixed(2)}R</strong>
+                </span>
+              )}
+              {sessionActive.esperanceBruteR !== undefined &&
+                sessionActive.esperanceNetteR !== undefined && (
+                  <span className="px-2 py-1 rounded-md bg-black/25 border border-white/10">
+                    Espérance :{' '}
+                    <strong>
+                      {sessionActive.esperanceBruteR >= 0 ? '+' : ''}
+                      {sessionActive.esperanceBruteR.toFixed(2)}R
+                    </strong>{' '}
+                    ➔{' '}
+                    <strong>
+                      {sessionActive.esperanceNetteR >= 0 ? '+' : ''}
+                      {sessionActive.esperanceNetteR.toFixed(2)}R
+                    </strong>
+                  </span>
+                )}
+              {sessionActive.totalFraisMontant !== undefined && (
+                <span className="px-2 py-1 rounded-md bg-black/25 border border-white/10">
+                  Total frais : <strong>-{sessionActive.totalFraisMontant} $</strong>
+                </span>
+              )}
+            </div>
+          </div>
+        )}
 
       {/* ─── Navigation par Onglets (Journal / Analyse OB / Equity / Historique) ─ */}
       {(sessionActive || resultatsTournoi) && (

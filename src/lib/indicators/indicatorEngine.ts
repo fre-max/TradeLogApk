@@ -33,6 +33,8 @@ import { calculerOrchestrateurSMC } from './favoris/orchestrateurSMC';
 import { calculerOrchestrateurAimantTP } from './favoris/orchestrateurAimantTP';
 import { calculerLiquidationReintegrationLTF } from './favoris/liquidationReintegrationLTF';
 import { calculerOrderBlocksProtegesVagues } from './favoris/orderBlocksProtegesVagues';
+import { calculerBot1MacroFractal } from './favoris/bot1MacroFractal';
+import { calculerBot2PortefeuillePrix } from './favoris/bot2PortefeuillePrix';
 import { calculerUnmitigatedVolumeProfile } from './unmitigatedVolumeProfile';
 import { calculerWyckoffPointAndFigure } from './wyckoffPointFigure';
 import { calculerZigZag } from './zigzag';
@@ -41,7 +43,7 @@ import { calculerZigZag } from './zigzag';
 const CLE_STORAGE_INDICATEURS = 'tradelog_indicator_scripts_v2';
 const CLE_STORAGE_VERSION_INDICATEURS = 'tradelog_indicators_catalogue_version';
 const CLE_STORAGE_INDICATEURS_SUPPRIMES = 'tradelog_indicators_deleted_ids';
-const VERSION_CATALOGUE_INDICATEURS = '3.41.0';
+const VERSION_CATALOGUE_INDICATEURS = '3.47.0';
 
 /**
  * 5 indicateurs officiels et modulaires pré-installés par défaut.
@@ -6225,9 +6227,9 @@ return {
     id: 'script-order-blocks-proteges-vagues',
     nom: '🛡️ Order Blocks Protégés par Vague (V1 vs V2)',
     description:
-      'Détecte les Order Blocks par vague structurelle (défaut : Vague 2 + OB Extrême + Sweep), filtre les zones Premium (> 50 %) et applique le Plan de Guerre auto-adaptatif par UT (Maturation + Survie + Anti-enlisement + R:R ≥ 2, BE 65 %, SL -0.5R) pour optimiser Winrate & R:R.',
+      'Détecte les Order Blocks par vague structurelle (défaut : Vague 2 + OB Extrême + Sweep), filtre les zones Premium (> 50 %) et applique le Plan de Guerre auto-adaptatif par UT (Maturation & Expiration auto, Survie + Anti-enlisement + Coussin SL +10 % + Frais courtier réalistes + R:R net ≥ 2, BE 65 %, SL -0.5R).',
     auteur: 'TradeLog Strategie',
-    version: '2.1.0',
+    version: '2.4.0',
     type: 'overlay',
     actif: false,
     visibleSurGraphique: false,
@@ -6243,10 +6245,13 @@ return {
       activerPlanDeGuerre: true,
       modeDelaiMaturation: 'AUTO_UT',
       delaiMaturationMinBougies: 18,
+      delaiExpirationMaxBougies: 0,
       bougiesSurvieApresTouche: 2,
       rejeterEnlisementAvantEntree: true,
       maxCloturesDansOBAvantEntree: 2,
       rrMinimumEntree: 2.0,
+      margeStopLossPct: 10,
+      spreadFraisPips: 1.0,
       activerBreakeven65Pct: true,
       maxCloturesDansOBPendantGuerre: 6,
       reduireSlMoitieApresBougies: 18,
@@ -6383,26 +6388,37 @@ return {
       },
       {
         cle: 'modeDelaiMaturation',
-        label: 'Délai de Maturation (Avant Touche)',
-        description: 'AUTO_UT adapte le délai au timeframe (M15=0b, H1=24b, H4=18b, D1=24b)',
+        label: 'Délai de Maturation & Expiration',
+        description: 'AUTO_UT adapte automatiquement la fenêtre à l\'UT (M15=0..96b, H1=48..500b, H4=18..illimité, D1=24..illimité)',
         type: 'select',
         valeurParDefaut: 'AUTO_UT',
         options: [
           { label: 'Automatique selon UT (Recommandé)', value: 'AUTO_UT' },
           { label: 'Manuel (nb de bougies fixe)', value: 'MANUEL' },
-          { label: 'Aucun délai (0 bougie)', value: 'AUCUN' },
+          { label: 'Aucun délai ni expiration (0)', value: 'AUCUN' },
         ],
         groupe: 'Avant la Guerre (Maturation & Entrée)',
       },
       {
         cle: 'delaiMaturationMinBougies',
-        label: 'Maturation Manuelle (Bougies)',
+        label: 'Maturation Manuelle Min (Bougies)',
         description: 'Nombre minimum de bougies entre BOS et retour si mode MANUEL (défaut: 18)',
         type: 'number',
         valeurParDefaut: 18,
         min: 0,
-        max: 60,
+        max: 120,
         step: 1,
+        groupe: 'Avant la Guerre (Maturation & Entrée)',
+      },
+      {
+        cle: 'delaiExpirationMaxBougies',
+        label: 'Expiration Manuelle Max d\'un OB (Bougies)',
+        description: 'Ignore les OB trop anciens au-delà de N bougies en mode MANUEL (0 = illimité ; en AUTO_UT : M15=96b, H1=500b, H4=0)',
+        type: 'number',
+        valeurParDefaut: 0,
+        min: 0,
+        max: 2000,
+        step: 24,
         groupe: 'Avant la Guerre (Maturation & Entrée)',
       },
       {
@@ -6445,6 +6461,28 @@ return {
         max: 10,
         step: 0.5,
         groupe: 'Avant la Guerre (Maturation & Entrée)',
+      },
+      {
+        cle: 'margeStopLossPct',
+        label: '🛑 Coussin de Sécurité Stop Loss (% de l\'OB)',
+        description: 'Place le Stop Loss au-delà du bord de l\'OB pour éviter les chasses aux mèches (10 % = SL à 110 %, validé sur 78 ans)',
+        type: 'number',
+        valeurParDefaut: 10,
+        min: 0,
+        max: 50,
+        step: 5,
+        groupe: 'Pendant la Guerre (Gestion Tactique)',
+      },
+      {
+        cle: 'spreadFraisPips',
+        label: '💸 Frais Courtier (Spread + Commission en pips)',
+        description: 'Déduit le coût réel en R sur chaque trade et exige un R:R net ≥ 2 (ex: 1.0 pip = -0.02R en H4 mais -0.14R sur un petit SL M15)',
+        type: 'number',
+        valeurParDefaut: 1.0,
+        min: 0,
+        max: 50,
+        step: 0.1,
+        groupe: 'Pendant la Guerre (Gestion Tactique)',
       },
       {
         cle: 'activerBreakeven65Pct',
@@ -6546,18 +6584,370 @@ return {
     misAJourLe: '2026-12-08T00:00:00.000Z',
     code: `return {
   calculer: function(contexte) {
-    const { bougies, parametres, timeframe } = contexte;
+    const { bougies, parametres, timeframe, paire } = contexte;
     if (!bougies || bougies.length < 20) return { donnees: {}, primitives: {} };
 
     const res = calculerOrderBlocksProtegesVagues(bougies, {
       ...parametres,
       chartTimeframe: timeframe,
+      paireSymbole: paire,
     });
 
     return {
       donnees: res,
       primitives: res.primitives,
       typeSpecial: 'order-blocks-proteges-vagues'
+    };
+  }
+};`
+  },
+  {
+    id: 'script-bot1-macro-fractal',
+    nom: '🤖 Bot 1 v2.0 — Macro-Fractal (Biais ➔ Entrée LTF ➔ Guerre)',
+    description:
+      'Architecture en 4 sections : 1) Détermination du Biais Macro (US 2Y, Écart 2Y EUR-US, Panique VIX JPY pures) -> 2) Raffinage Entrée & R:R (Micro-Retest 25% + TP 2.5R sur Majeures ; Fractionné 50% Marché + 50% Bord OB ou BOS H1 sur VIX JPY) -> 3) Gestion Pendant la Guerre -> 4) Visuel & Frais Courtier.',
+    auteur: 'TradeLog Quant',
+    version: '2.0.0',
+    type: 'overlay',
+    actif: false,
+    visibleSurGraphique: false,
+    collecteActive: true,
+    parametres: {
+      activerUS2YFade: true,
+      activerVIXPanique: true,
+      activerEcartEurUs2Y: true,
+      seuilChocUS2YBps: 10,
+      seuilChocVIXPct: 20,
+      seuilEcartEurUsBps: 12,
+      modeEntreeGroupe1: 'MICRO_RETEST_25_TP25R',
+      modeEntreeGroupe2: 'FRACTIONNE_50_OB',
+      fenetreRechercheJours: 5,
+      fenetreRechercheVixJours: 1,
+      rrCibleD1: 2.0,
+      dureeMaxTradeJours: 20,
+      dureeMaxTradeVixJours: 10,
+      spreadFraisPips: 1.0,
+      commissionPips: 0.0,
+      afficherZonesPositions: true,
+      afficherSignauxMacro: true,
+      afficherBandeauStats: true,
+    },
+    definitionsVariables: [
+      // 🧭 SECTION 1 — Détermination du Biais (Direction à haut Win-Rate)
+      {
+        cle: 'activerUS2YFade',
+        label: '⚡ Groupe 1 — Contre-pied Choc US 2Y (6 Majeures USD)',
+        description: 'Joue la correction après un choc journalier sur les taux US 2 ans (prouvé à 99 % sur 6/6 majeures)',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: '1️⃣ Détermination du Biais',
+      },
+      {
+        cle: 'activerEcartEurUs2Y',
+        label: '📈 Groupe 1 — Momentum Écart 2Y EUR-US (EURUSD)',
+        description: 'Suit l\'évolution sur 10 jours de l\'écart obligataire 2 ans Zone Euro vs US',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: '1️⃣ Détermination du Biais',
+      },
+      {
+        cle: 'activerVIXPanique',
+        label: '🚨 Groupe 2 — Panique VIX (AUDJPY · GBPJPY · CADJPY)',
+        description: 'Vend les 3 paires pures Risk-On / Yen refuge quand le VIX bondit en 1 jour (WR 47.5 %, PF 1.81)',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: '1️⃣ Détermination du Biais',
+      },
+      {
+        cle: 'seuilChocUS2YBps',
+        label: 'Seuil Choc US 2Y (points de base)',
+        type: 'number',
+        valeurParDefaut: 10,
+        min: 4,
+        max: 30,
+        step: 1,
+        groupe: '1️⃣ Détermination du Biais',
+      },
+      {
+        cle: 'seuilChocVIXPct',
+        label: 'Seuil Choc VIX (% sur 1 jour)',
+        type: 'number',
+        valeurParDefaut: 20,
+        min: 10,
+        max: 50,
+        step: 2,
+        groupe: '1️⃣ Détermination du Biais',
+      },
+      // 🎯 SECTION 2 — Raffinage d'Entrée & Réduction du SL
+      {
+        cle: 'modeEntreeGroupe1',
+        label: 'Entrée Groupe 1 (Majeures USD)',
+        description: 'Micro-Retest 25 % + TP 2.5R maximise Win-Rate (33.6 %) et G/DD (5.55) ; Direct H1 6b divise le SL par 2 (R:R 7.82).',
+        type: 'select',
+        valeurParDefaut: 'MICRO_RETEST_25_TP25R',
+        options: [
+          { label: '🏆 Micro-Retest 25% BOS H4 + TP 2.5R (WR 33.6% · G/DD 5.55)', value: 'MICRO_RETEST_25_TP25R' },
+          { label: '🔥 Direct H1 — Mini-BOS 6b H1 (SL -41% · R:R 7.82)', value: 'DIRECT_H1_6B' },
+          { label: 'Mini-BOS SMC H4 Classique (Grand TP D1)', value: 'MINI_BOS_H4' },
+          { label: 'Entrée D1 Directe (Open J+1)', value: 'D1_DIRECT' },
+        ],
+        groupe: '2️⃣ Raffinage Entrée & R:R',
+      },
+      {
+        cle: 'modeEntreeGroupe2',
+        label: 'Entrée Groupe 2 (Panique VIX JPY)',
+        description: 'Fractionné 50/50 conserve et monte le WR (47.5 %) tout en boostant le R:R (2.46) ; BOS H1 après H4 divise le SL par 2 (PF 1.99).',
+        type: 'select',
+        valeurParDefaut: 'FRACTIONNE_50_OB',
+        options: [
+          { label: '🏆 Fractionné 50% Marché + 50% Bord OB (WR 47.5% · PF 1.81)', value: 'FRACTIONNE_50_OB' },
+          { label: '🔥 Setup dans Setup : BOS H1 après H4 (SL -42% · PF 1.99)', value: 'BOS_H1_APRES_H4' },
+          { label: 'Mini-BOS SMC H4 Classique (24h)', value: 'MINI_BOS_H4' },
+          { label: 'Entrée D1 Directe (Open J+1)', value: 'D1_DIRECT' },
+        ],
+        groupe: '2️⃣ Raffinage Entrée & R:R',
+      },
+      {
+        cle: 'fenetreRechercheJours',
+        label: 'Fenêtre Entrée Groupe 1 (jours)',
+        description: 'Validé sur plateau 3.5j–6j (défaut : 5 jours = 1 semaine de bourse)',
+        type: 'number',
+        valeurParDefaut: 5,
+        min: 1,
+        max: 7,
+        step: 1,
+        groupe: '2️⃣ Raffinage Entrée & R:R',
+      },
+      {
+        cle: 'fenetreRechercheVixJours',
+        label: 'Fenêtre Entrée Groupe 2 VIX (jours)',
+        description: 'Choc émotionnel rapide : défaut validé = 1 jour (24h)',
+        type: 'number',
+        valeurParDefaut: 1,
+        min: 1,
+        max: 5,
+        step: 1,
+        groupe: '2️⃣ Raffinage Entrée & R:R',
+      },
+      // ⚔️ SECTION 3 — Gestion Pendant la Guerre
+      {
+        cle: 'rrCibleD1',
+        label: 'Cible Grand TP D1 (multiple de SL D1)',
+        type: 'number',
+        valeurParDefaut: 2.0,
+        min: 1.0,
+        max: 4.0,
+        step: 0.5,
+        groupe: '3️⃣ Pendant la Guerre',
+      },
+      {
+        cle: 'dureeMaxTradeJours',
+        label: 'Durée Max Position Groupe 1 (jours)',
+        type: 'number',
+        valeurParDefaut: 20,
+        min: 5,
+        max: 35,
+        step: 1,
+        groupe: '3️⃣ Pendant la Guerre',
+      },
+      {
+        cle: 'dureeMaxTradeVixJours',
+        label: 'Durée Max Position Groupe 2 VIX (jours)',
+        description: 'Clôture automatique VIX Panique (défaut validé : 10 jours)',
+        type: 'number',
+        valeurParDefaut: 10,
+        min: 3,
+        max: 25,
+        step: 1,
+        groupe: '3️⃣ Pendant la Guerre',
+      },
+      // 📊 SECTION 4 — Visuel & Frais Courtier
+      {
+        cle: 'spreadFraisPips',
+        label: '💸 Spread Courtier (pips)',
+        type: 'number',
+        valeurParDefaut: 1.0,
+        min: 0,
+        max: 20,
+        step: 0.1,
+        groupe: '4️⃣ Visuel & Frais Courtier',
+      },
+      {
+        cle: 'afficherZonesPositions',
+        label: 'Tracer les Boîtes TP / SL & Ligne OB',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: '4️⃣ Visuel & Frais Courtier',
+      },
+      {
+        cle: 'afficherSignauxMacro',
+        label: 'Afficher les Étiquettes de Biais (Section 1)',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: '4️⃣ Visuel & Frais Courtier',
+      },
+      {
+        cle: 'afficherBandeauStats',
+        label: 'Badge Stats Nettes (Win-Rate en tête)',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: '4️⃣ Visuel & Frais Courtier',
+      },
+    ],
+    creeLe: '2026-12-09T00:00:00.000Z',
+    misAJourLe: '2026-12-09T00:00:00.000Z',
+    code: `return {
+  calculer: function(contexte) {
+    const { bougies, parametres, timeframe, paire } = contexte;
+    if (!bougies || bougies.length < 30) return { donnees: {}, primitives: {} };
+
+    const res = calculerBot1MacroFractal(bougies, {
+      ...parametres,
+      chartTimeframe: timeframe,
+      paireSymbole: paire,
+    });
+
+    return {
+      donnees: res,
+      primitives: res.primitives,
+      typeSpecial: 'bot1-macro-fractal'
+    };
+  }
+};`
+  },
+  {
+    id: 'script-bot2-portefeuille-prix',
+    nom: '🤖 Bot 2 — Portefeuille Prix (Connors D1 + SMC V2 Simple)',
+    description:
+      'Backtest visuel en direct de Bot 2 (100 % autonome sur le prix) : combine Connors RSI(2)<10 + EMA 200 en D1 (haut Winrate) et SMC Vague 2 Simple en H4 (gros R:R, version sans filtres sur-ajustés).',
+    auteur: 'TradeLog Quant',
+    version: '1.0.0',
+    type: 'overlay',
+    actif: false,
+    visibleSurGraphique: false,
+    collecteActive: true,
+    parametres: {
+      activerConnorsD1: true,
+      activerSMCSimpleH4: true,
+      seuilRSIConnors: 10,
+      multiplicateurSLConnors: 2.0,
+      swingLengthSMC: 8,
+      coussinSLSMCPourcent: 10,
+      rrMinimumSMC: 2.0,
+      spreadFraisPips: 1.0,
+      commissionPips: 0.0,
+      afficherZonesPositions: true,
+      afficherBandeauStats: true,
+    },
+    definitionsVariables: [
+      {
+        cle: 'activerConnorsD1',
+        label: '📈 Brique 1 : Connors RSI(2) + EMA 200 (D1)',
+        description: 'Achète les replis courts (RSI 2 < 10) au-dessus de l\'EMA 200 D1 vers l\'EMA 10 (~73.6 % WR sur majeures)',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Briques du Portefeuille',
+      },
+      {
+        cle: 'activerSMCSimpleH4',
+        label: '🛡️ Brique 2 : SMC Vague 2 Simple (H4)',
+        description: 'Version épurée sans filtres sur-ajustés (OB Extrême Vague 2 + Coussin SL +10 % + R:R >= 2.0)',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Briques du Portefeuille',
+      },
+      {
+        cle: 'seuilRSIConnors',
+        label: 'Seuil RSI(2) Connors (défaut : 10)',
+        type: 'number',
+        valeurParDefaut: 10,
+        min: 2,
+        max: 25,
+        step: 1,
+        groupe: 'Réglages Connors D1',
+      },
+      {
+        cle: 'multiplicateurSLConnors',
+        label: 'Stop Loss Connors (× ATR 14 D1)',
+        type: 'number',
+        valeurParDefaut: 2.0,
+        min: 1.0,
+        max: 4.0,
+        step: 0.5,
+        groupe: 'Réglages Connors D1',
+      },
+      {
+        cle: 'swingLengthSMC',
+        label: 'Sensibilité Pivots SMC (Swing)',
+        type: 'number',
+        valeurParDefaut: 8,
+        min: 3,
+        max: 16,
+        step: 1,
+        groupe: 'Réglages SMC V2 Simple',
+      },
+      {
+        cle: 'coussinSLSMCPourcent',
+        label: 'Coussin Stop Loss SMC (% OB)',
+        type: 'number',
+        valeurParDefaut: 10,
+        min: 0,
+        max: 30,
+        step: 5,
+        groupe: 'Réglages SMC V2 Simple',
+      },
+      {
+        cle: 'rrMinimumSMC',
+        label: 'R:R Net Minimum SMC',
+        type: 'number',
+        valeurParDefaut: 2.0,
+        min: 1.0,
+        max: 5.0,
+        step: 0.5,
+        groupe: 'Réglages SMC V2 Simple',
+      },
+      {
+        cle: 'spreadFraisPips',
+        label: '💸 Spread Courtier (pips)',
+        type: 'number',
+        valeurParDefaut: 1.0,
+        min: 0,
+        max: 20,
+        step: 0.1,
+        groupe: 'Frais Courtier & Visuel',
+      },
+      {
+        cle: 'afficherZonesPositions',
+        label: 'Tracer les Boîtes TP / SL sur le Graphique',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Frais Courtier & Visuel',
+      },
+      {
+        cle: 'afficherBandeauStats',
+        label: 'Badge Stats Nettes sur Dernière Bougie',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Frais Courtier & Visuel',
+      },
+    ],
+    creeLe: '2026-12-09T00:00:00.000Z',
+    misAJourLe: '2026-12-09T00:00:00.000Z',
+    code: `return {
+  calculer: function(contexte) {
+    const { bougies, parametres, timeframe, paire } = contexte;
+    if (!bougies || bougies.length < 30) return { donnees: {}, primitives: {} };
+
+    const res = calculerBot2PortefeuillePrix(bougies, {
+      ...parametres,
+      chartTimeframe: timeframe,
+      paireSymbole: paire,
+    });
+
+    return {
+      donnees: res,
+      primitives: res.primitives,
+      typeSpecial: 'bot2-portefeuille-prix'
     };
   }
 };`
@@ -6698,7 +7088,11 @@ export function convertirScriptTypeScriptEnJavaScript(codeTS: string): string {
     } else if (js.includes('calculerLiquidationReintegrationLTF')) {
       js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerLiquidationReintegrationLTF(contexte.bougies, { ...contexte.parametres, donneesM1: contexte.donneesM1, chartTimeframe: contexte.timeframe });\n  }\n};\n`;
     } else if (js.includes('calculerOrderBlocksProtegesVagues')) {
-      js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerOrderBlocksProtegesVagues(contexte.bougies, { ...contexte.parametres, chartTimeframe: contexte.timeframe });\n  }\n};\n`;
+      js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerOrderBlocksProtegesVagues(contexte.bougies, { ...contexte.parametres, chartTimeframe: contexte.timeframe, paireSymbole: contexte.paire });\n  }\n};\n`;
+    } else if (js.includes('calculerBot1MacroFractal')) {
+      js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerBot1MacroFractal(contexte.bougies, { ...contexte.parametres, chartTimeframe: contexte.timeframe, paireSymbole: contexte.paire });\n  }\n};\n`;
+    } else if (js.includes('calculerBot2PortefeuillePrix')) {
+      js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerBot2PortefeuillePrix(contexte.bougies, { ...contexte.parametres, chartTimeframe: contexte.timeframe, paireSymbole: contexte.paire });\n  }\n};\n`;
     } else if (js.includes('calculerShvedBrokenSRMTF')) {
       js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerShvedBrokenSRMTF(contexte.bougies, { ...contexte.parametres, donneesM1: contexte.donneesM1, chartTimeframe: contexte.timeframe });\n  }\n};\n`;
     } else if (js.includes('calculerLiquidationSweepCombo')) {
@@ -6859,8 +7253,11 @@ export function recupererIndicateursStockes(): IndicatorScript[] {
           }
         }
 
-        // 🔄 Migration unique v1.0.0 -> v2.0.0 -> v2.1.0 pour Order Blocks Protégés par Vague
-        if (s.id === 'script-order-blocks-proteges-vagues' && (!s.version || s.version === '1.0.0' || s.version === '2.0.0')) {
+        // 🔄 Migration unique v1.0.0 -> v2.4.0 pour Order Blocks Protégés par Vague
+        if (
+          s.id === 'script-order-blocks-proteges-vagues' &&
+          (!s.version || s.version === '1.0.0' || s.version === '2.0.0' || s.version === '2.1.0' || s.version === '2.2.0' || s.version === '2.3.0')
+        ) {
           if (!s.version || s.version === '1.0.0') {
             if (paramsMigres.filtreVague === 'TOUTES') {
               paramsMigres.filtreVague = 'VAGUE_2';
@@ -6869,7 +7266,28 @@ export function recupererIndicateursStockes(): IndicatorScript[] {
               paramsMigres.swingLength = 8;
             }
           }
-          paramsMigres.sortirSurChochInverse = false;
+          if (!s.version || s.version === '1.0.0' || s.version === '2.0.0') {
+            paramsMigres.sortirSurChochInverse = false;
+          }
+          if (paramsMigres.margeStopLossPct === undefined) {
+            paramsMigres.margeStopLossPct = 10;
+          }
+          if (paramsMigres.delaiExpirationMaxBougies === undefined) {
+            paramsMigres.delaiExpirationMaxBougies = 0;
+          }
+          if (paramsMigres.spreadFraisPips === undefined) {
+            paramsMigres.spreadFraisPips = 1.0;
+          }
+          aModifieAuVol = true;
+        }
+
+        // 🔄 Migration unique v1.x -> v2.0.0 pour Bot 1 Macro-Fractal (architecture 4 sections + défauts optimisés)
+        if (s.id === 'script-bot1-macro-fractal' && (!s.version || s.version === '1.0.0' || s.version === '1.1.0')) {
+          paramsMigres.modeEntreeGroupe1 = 'MICRO_RETEST_25_TP25R';
+          paramsMigres.modeEntreeGroupe2 = 'FRACTIONNE_50_OB';
+          paramsMigres.fenetreRechercheJours = 5;
+          paramsMigres.fenetreRechercheVixJours = 1;
+          paramsMigres.dureeMaxTradeVixJours = 10;
           aModifieAuVol = true;
         }
 
@@ -7050,6 +7468,8 @@ function recupererConstructeurScript(codeScript: string): Function {
       'calculerOrchestrateurAimantTP',
       'calculerLiquidationReintegrationLTF',
       'calculerOrderBlocksProtegesVagues',
+      'calculerBot1MacroFractal',
+      'calculerBot2PortefeuillePrix',
       codeScript
     );
     cacheFonctionsScripts.set(codeScript, fn);
@@ -7108,7 +7528,9 @@ export function evaluerIndicateurScript(
       calculerOrchestrateurSMC,
       calculerOrchestrateurAimantTP,
       calculerLiquidationReintegrationLTF,
-      calculerOrderBlocksProtegesVagues
+      calculerOrderBlocksProtegesVagues,
+      calculerBot1MacroFractal,
+      calculerBot2PortefeuillePrix
     );
 
     // 2️⃣ Si le script expose une méthode calculer()

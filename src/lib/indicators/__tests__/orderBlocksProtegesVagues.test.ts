@@ -278,6 +278,7 @@ describe('Order Blocks Protégés par Vague (V1 vs V2)', () => {
     expect(script?.parametres.rejeterEnlisementAvantEntree).toBe(true);
     expect(script?.parametres.maxCloturesDansOBAvantEntree).toBe(2);
     expect(script?.parametres.maxCloturesDansOBPendantGuerre).toBe(6);
+    expect(script?.parametres.margeStopLossPct).toBe(10);
     expect(
       script?.definitionsVariables?.some((v) => v.cle === 'activerPlanDeGuerre')
     ).toBe(true);
@@ -345,21 +346,25 @@ describe('Order Blocks Protégés par Vague (V1 vs V2)', () => {
     expect(detecterPasTemporelSecondes(bM15)).toBe(900);
     expect(resoudreDelaisPlanDeGuerre(900, { modeDelaiMaturation: 'AUTO_UT' })).toEqual({
       delaiMaturationBougies: 0,
+      delaiExpirationMaxBougies: 96,
       bougiesSurvie: 0,
       bougiesReductionSL: 0,
     });
     expect(resoudreDelaisPlanDeGuerre(3600, { modeDelaiMaturation: 'AUTO_UT' })).toEqual({
-      delaiMaturationBougies: 24,
+      delaiMaturationBougies: 48,
+      delaiExpirationMaxBougies: 500,
       bougiesSurvie: 2,
       bougiesReductionSL: 18,
     });
     expect(resoudreDelaisPlanDeGuerre(14400, { modeDelaiMaturation: 'AUTO_UT' })).toEqual({
       delaiMaturationBougies: 18,
+      delaiExpirationMaxBougies: 0,
       bougiesSurvie: 2,
       bougiesReductionSL: 18,
     });
     expect(resoudreDelaisPlanDeGuerre(86400, { modeDelaiMaturation: 'AUTO_UT' })).toEqual({
       delaiMaturationBougies: 24,
+      delaiExpirationMaxBougies: 0,
       bougiesSurvie: 2,
       bougiesReductionSL: 18,
     });
@@ -367,11 +372,13 @@ describe('Order Blocks Protégés par Vague (V1 vs V2)', () => {
       resoudreDelaisPlanDeGuerre(900, {
         modeDelaiMaturation: 'MANUEL',
         delaiMaturationMinBougies: 12,
+        delaiExpirationMaxBougies: 240,
         bougiesSurvieApresTouche: 3,
         reduireSlMoitieApresBougies: 10,
       })
     ).toEqual({
       delaiMaturationBougies: 12,
+      delaiExpirationMaxBougies: 240,
       bougiesSurvie: 3,
       bougiesReductionSL: 10,
     });
@@ -453,6 +460,22 @@ describe('Order Blocks Protégés par Vague (V1 vs V2)', () => {
       new Map()
     );
     expect(rejeteRR.qualifie).toBe(false);
+
+    // Avec une expiration max de 15 bougies (alors que le retour arrive à 20 bougies), l'OB expiré est écarté
+    const rejeteExpire = evaluerPlanDeGuerreOB(
+      bougies,
+      obBase,
+      vague0,
+      {
+        delais: { ...delaisH4, delaiExpirationMaxBougies: 15 },
+        modeInvalidation: 'MECHE_SL_REEL',
+        rrMinimumEntree: 2.0,
+        activerBreakeven65Pct: true,
+        sortirSurChochInverse: false,
+      },
+      new Map()
+    );
+    expect(rejeteExpire.qualifie).toBe(false);
   });
 
   it('gère Pendant la Guerre (Breakeven 65 %, SL -0.5R, Retraite CHoCH inverse) et stats R:R / PF', () => {
@@ -748,5 +771,51 @@ describe('Order Blocks Protégés par Vague (V1 vs V2)', () => {
     );
     expect(resApresBE.ob?.statut).toBe('PROTEGE');
     expect(resApresBE.ob?.raisonSortie).toBe('TP_ATTEINT');
+  });
+
+  it('applique le coussin de 10 % sur le Stop Loss (110 %) pour survivre aux légers balayages de mèches', () => {
+    // OB haussier [96.0 .. 98.5] (hauteur = 2.5) -> coussin 10 % = 0.25 -> SL = 95.75
+    // La bougie 14 fait une petite mèche à 95.85 (sous 96.0 mais au-dessus de 95.75) avant de partir au TP 114.0
+    const scenarioCoussin = construireBougiesDepuisCourbe([
+      { o: 105, c: 106 },
+      { o: 106, c: 107 },
+      { o: 107, c: 108 },
+      { o: 108, c: 109.2 },
+      { o: 109.2, c: 109.5, h: 110.0, l: 108.8 }, // 4: Swing High 110.0
+      { o: 109.5, c: 107 },
+      { o: 107, c: 104 },
+      { o: 104, c: 99 },
+      { o: 99, c: 96.5, h: 98.5, l: 96.0 }, // 8: OB haussier [96.0 .. 98.5]
+      { o: 96.8, c: 101.0, h: 101.5, l: 96.6 }, // 9: Impulsion > 98.5
+      { o: 101.0, c: 106.0 },
+      { o: 106.0, c: 111.5, h: 112.0, l: 105.8 }, // 11: CHoCH (> 110)
+      { o: 111.5, c: 113.5, h: 114.0, l: 111.0 }, // 12: Objectif 114.0
+      { o: 113.5, c: 105.0 },
+      { o: 105.0, c: 97.5, h: 105.2, l: 95.85 }, // 14: Mèche 95.85 (6 % sous ob.bas, dans le coussin de 10 %)
+      { o: 97.5, c: 108.0 },
+      { o: 108.0, c: 115.0, h: 115.5, l: 107.8 }, // 16: TP atteint -> PROTEGE si coussin 10 % !
+      { o: 115.0, c: 115.4 },
+      { o: 115.4, c: 115.8 },
+      { o: 115.8, c: 116.2 },
+    ]);
+
+    // Sans coussin (0 %) : mèche à 95.85 <= 96.0 -> CASSE
+    const resSansCoussin = calculerOrderBlocksProtegesVagues(scenarioCoussin, {
+      swingLength: 3,
+      modeSelectionOB: 'EXTREME_SEUL',
+      exigerSweepLiquiditeAvant: false,
+      margeStopLossPct: 0,
+    });
+    expect(resSansCoussin.orderBlocks[0]?.statut).toBe('CASSE');
+    expect(resSansCoussin.orderBlocks[0]?.prixSLInitial).toBe(96.0);
+
+    // Avec coussin 10 % (défaut) : SL descend à 95.75 -> survit à la mèche 95.85 -> PROTEGE ✅
+    const resAvecCoussin = calculerOrderBlocksProtegesVagues(scenarioCoussin, {
+      swingLength: 3,
+      modeSelectionOB: 'EXTREME_SEUL',
+      exigerSweepLiquiditeAvant: false,
+    });
+    expect(resAvecCoussin.orderBlocks[0]?.statut).toBe('PROTEGE');
+    expect(resAvecCoussin.orderBlocks[0]?.prixSLInitial).toBeCloseTo(95.75, 4);
   });
 });

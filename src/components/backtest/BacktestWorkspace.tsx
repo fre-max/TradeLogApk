@@ -560,6 +560,12 @@ export function BacktestWorkspace() {
     setAnneeCloud,
     setTimeframeSauvegarde,
     setJournalDest,
+    activerFraisCourtier,
+    spreadPips,
+    commissionPips,
+    setActiverFraisCourtier,
+    setSpreadPips,
+    setCommissionPips,
     contexteRestauration,
     nettoyerRestaurationContexte,
     fundamentalModeEnabled,
@@ -706,6 +712,8 @@ export function BacktestWorkspace() {
       capitalInitial: testeurVisuelBot.capitalInitial,
       risquePourcent: testeurVisuelBot.risquePourcent,
       paire: paireCloud,
+      spreadPips: testeurVisuelBot.spreadPips ?? (activerFraisCourtier ? spreadPips : 0),
+      commissionPips: testeurVisuelBot.commissionPips ?? (activerFraisCourtier ? commissionPips : 0),
       timeframe: testeurVisuelBot.modeFractal ? testeurVisuelBot.timeframeLTF : timeframe,
       donneesM1: donneesM1Chargees.length > 30 ? donneesM1Chargees : undefined,
       modeFractal: {
@@ -1935,6 +1943,61 @@ export function BacktestWorkspace() {
           >
             {chargement ? '⌛' : '☁️ Cloud'}
           </button>
+        </div>
+
+        <div className={`flex-shrink-0 h-5 w-px ${C.separator}`} />
+
+        {/* Contrôle réaliste des frais de courtier (Spread + Commission en pips) */}
+        <div
+          className="flex items-center gap-1.5 flex-shrink-0"
+          title="Déduit automatiquement le spread et la commission courtier de chaque trade simulé (et avertit si le Stop Loss est trop serré)"
+        >
+          <button
+            type="button"
+            onClick={() => setActiverFraisCourtier(!activerFraisCourtier)}
+            className={`px-2 py-1 text-[11px] font-semibold rounded transition-colors flex items-center gap-1 border ${
+              activerFraisCourtier
+                ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/35'
+                : `${C.btnBase} border-transparent opacity-70`
+            }`}
+          >
+            <span>💸</span>
+            <span>Frais {activerFraisCourtier ? 'ON' : 'OFF'}</span>
+          </button>
+
+          {activerFraisCourtier && (
+            <>
+              <label className="flex items-center gap-1 text-[11px]">
+                <span className={C.textMuted}>Spread</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  step={0.1}
+                  value={spreadPips}
+                  onChange={(e) => setSpreadPips(Number(e.target.value))}
+                  aria-label="Spread courtier en pips"
+                  className={`w-12 rounded px-1.5 py-0.5 text-[11px] font-mono font-semibold text-center outline-none focus:ring-1 focus:ring-[#2962ff] ${C.select}`}
+                />
+                <span className={C.textMuted}>p</span>
+              </label>
+
+              <label className="hidden lg:flex items-center gap-1 text-[11px]">
+                <span className={C.textMuted}>Comm.</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  step={0.1}
+                  value={commissionPips}
+                  onChange={(e) => setCommissionPips(Number(e.target.value))}
+                  aria-label="Commission courtier en pips"
+                  className={`w-12 rounded px-1.5 py-0.5 text-[11px] font-mono font-semibold text-center outline-none focus:ring-1 focus:ring-[#2962ff] ${C.select}`}
+                />
+                <span className={C.textMuted}>p</span>
+              </label>
+            </>
+          )}
         </div>
  
         <div className="hidden md:block flex-1" />

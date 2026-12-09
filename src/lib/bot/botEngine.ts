@@ -10,6 +10,11 @@ import {
   evaluerIndicateurScript,
   genererDefinitionsVariablesAutomatiques,
 } from '@/lib/indicators/indicatorEngine';
+import {
+  calculerImpactFraisCourtier,
+  calculerMediane,
+  evaluerAlerteFraisStrategie,
+} from '@/lib/brokerFees';
 
 // Clé de stockage local pour persister les bots sur le téléphone sans recompiler
 const CLE_STORAGE_BOTS = 'tradelog_bots_extensions_v1';
@@ -706,14 +711,24 @@ export function executerSimulationBatch(
   options: {
     capitalInitial?: number;
     risquePourcent?: number;
+    paire?: string;
+    spreadPips?: number;
+    commissionPips?: number;
   } = {}
 ): RapportPerformance {
   const capitalInitial = options.capitalInitial || 10000;
   const risqueParDefaut = options.risquePourcent || Number(bot.parametres.risquePourcent || 1.0);
+  const spreadPips = Math.max(0, Number(options.spreadPips) || 0);
+  const commissionPips = Math.max(0, Number(options.commissionPips) || 0);
+  const fraisTotalPipsConfig = Number((spreadPips + commissionPips).toFixed(2));
 
   let capitalCourant = capitalInitial;
   let capitalMax = capitalInitial;
   let maxDrawdownPourcent = 0;
+  let totalFraisMontant = 0;
+  let sommeCoutFraisEnR = 0;
+  let sommeRBrut = 0;
+  const listeStopLossPips: number[] = [];
 
   const tradesClotures: TradeBotSimule[] = [];
   const courbeEquity: Array<{ date: string; capital: number }> = [
@@ -786,15 +801,39 @@ export function executerSimulationBatch(
 
       // Si le trade est clôturé sur cette bougie
       if (sortieTouchee) {
-        capitalCourant += pnlMontant;
+        const distanceSl = Math.abs(positionActive.prixEntree - positionActive.stopLoss);
+        const distanceSortie = Math.abs(prixSortie - positionActive.prixEntree);
+        const ratioRRBrut = distanceSl > 0 ? distanceSortie / distanceSl : 1;
+        const rBrutTrade = resultat === 'win' ? ratioRRBrut : resultat === 'loss' ? -1 : 0;
+
+        // Calcul et déduction des frais courtier réalistes (spread + commission convertis en R)
+        const impactFrais = calculerImpactFraisCourtier({
+          prixEntree: positionActive.prixEntree,
+          stopLoss: positionActive.stopLoss,
+          takeProfit: positionActive.takeProfit,
+          direction: positionActive.direction,
+          paire: options.paire,
+          spreadPips,
+          commissionPips,
+        });
+
+        const fraisMontant = Number((positionActive.risqueMontant * impactFrais.coutFraisEnR).toFixed(2));
+        const pnlNetTrade = Number((pnlMontant - fraisMontant).toFixed(2));
+        const ratioRRFinal =
+          resultat === 'win'
+            ? Number(Math.max(0, ratioRRBrut - impactFrais.coutFraisEnR).toFixed(2))
+            : Number((-1 - impactFrais.coutFraisEnR).toFixed(2));
+
+        totalFraisMontant += fraisMontant;
+        sommeCoutFraisEnR += impactFrais.coutFraisEnR;
+        sommeRBrut += rBrutTrade;
+        listeStopLossPips.push(impactFrais.tailleStopLossPips);
+
+        capitalCourant += pnlNetTrade;
         if (capitalCourant > capitalMax) capitalMax = capitalCourant;
 
         const drawdownActuel = ((capitalMax - capitalCourant) / capitalMax) * 100;
         if (drawdownActuel > maxDrawdownPourcent) maxDrawdownPourcent = drawdownActuel;
-
-        const distanceSl = Math.abs(positionActive.prixEntree - positionActive.stopLoss);
-        const distanceSortie = Math.abs(prixSortie - positionActive.prixEntree);
-        const ratioRRFinal = distanceSl > 0 ? distanceSortie / distanceSl : 1;
 
         tradesClotures.push({
           id: positionActive.id,
@@ -808,10 +847,13 @@ export function executerSimulationBatch(
           stopLoss: positionActive.stopLoss,
           takeProfit: positionActive.takeProfit,
           resultat: resultat,
-          pnlMontant: pnlMontant,
-          pnlPourcentage: (pnlMontant / capitalInitial) * 100,
-          ratioRR: resultat === 'win' ? ratioRRFinal : -1,
+          pnlMontant: pnlNetTrade,
+          pnlPourcentage: (pnlNetTrade / capitalInitial) * 100,
+          ratioRR: ratioRRFinal,
           dureeBougies: i - positionActive.indexEntree,
+          fraisMontant,
+          coutFraisEnR: impactFrais.coutFraisEnR,
+          tailleStopLossPips: impactFrais.tailleStopLossPips,
           commentaire: positionActive.commentaire,
         });
 
@@ -941,6 +983,17 @@ export function executerSimulationBatch(
     ? tradesClotures.reduce((somme, t) => somme + Math.max(0, t.ratioRR), 0) / totalTrades
     : 0;
 
+  const coutMoyenFraisEnR = totalTrades > 0 ? Number((sommeCoutFraisEnR / totalTrades).toFixed(3)) : 0;
+  const esperanceBruteR = totalTrades > 0 ? Number((sommeRBrut / totalTrades).toFixed(3)) : 0;
+  const stopLossMedianPips = calculerMediane(listeStopLossPips);
+  const diagnosticFrais = evaluerAlerteFraisStrategie({
+    esperanceBruteR,
+    coutMoyenFraisEnR,
+    stopLossMedianPips,
+    fraisTotalPips: fraisTotalPipsConfig,
+    totalTrades,
+  });
+
   return {
     botId: bot.id,
     botNom: bot.nom,
@@ -961,6 +1014,14 @@ export function executerSimulationBatch(
     profitFactor: Math.round(profitFactor * 100) / 100,
     maxDrawdownPourcentage: Math.round(maxDrawdownPourcent * 10) / 10,
     ratioRRMoyen: Math.round(ratioRRMoyen * 100) / 100,
+    fraisTotalPips: fraisTotalPipsConfig,
+    totalFraisMontant: Number(totalFraisMontant.toFixed(2)),
+    coutMoyenFraisEnR: diagnosticFrais.coutMoyenFraisEnR,
+    stopLossMedianPips: diagnosticFrais.stopLossMedianPips,
+    esperanceBruteR: diagnosticFrais.esperanceBruteR,
+    esperanceNetteR: diagnosticFrais.esperanceNetteR,
+    niveauAlerteFrais: diagnosticFrais.niveau,
+    messageAlerteFrais: diagnosticFrais.message,
     courbeEquity: courbeEquity,
     trades: tradesClotures,
   };

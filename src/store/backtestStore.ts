@@ -5,6 +5,9 @@ import type { MacroEvent, FundamentalSnapshot } from '@/types/fundamental'
 import { computeSnapshotAtTimestamp } from '@/lib/fundamentalEngine'
 import type { IndicatorScript } from '@/types/indicatorScript'
 import { recupererIndicateursStockes, sauvegarderIndicateurStocke } from '@/lib/indicators/indicatorEngine'
+import {
+  calculerImpactFraisCourtier,
+} from '@/lib/brokerFees'
 import type {
   ModeEntreeFractal,
   PlageRechercheHTF,
@@ -31,6 +34,10 @@ export interface PositionSimulee {
   dureeReelleBougies?: number;   // Calculé automatiquement à la clôture
   resultat?: 'win' | 'loss' | 'breakeven' | 'missed';
   pnl?: number;
+  pnlBrut?: number;               // P&L avant déduction des frais courtier (%)
+  fraisTotalPips?: number;        // Spread + commission appliqués en pips
+  coutFraisEnR?: number;          // Coût réel des frais exprimé en fraction de R (ex: 0.14)
+  tailleStopLossPips?: number;    // Taille du Stop Loss en pips
   estDeclenchee?: boolean;       // Indique si l'ordre a été déclenché (au marché ou ordre limite touché)
   indexDeclenchement?: number;   // Index de la bougie où l'ordre a été déclenché
   dateDeclenchement?: string | number;
@@ -103,6 +110,8 @@ export interface ConfigTesteurVisuelBotSMC {
   filtreZoneOB: 'TOUTE_LA_PLAGE' | 'TOUT_OB_PROTEGE' | 'DERNIER_OB_UNIQUEMENT';
   capitalInitial: number;      // Ex: 10000
   risquePourcent: number;      // Ex: 1.0
+  spreadPips?: number;         // Spread courtier réaliste en pips (ex: 1.0)
+  commissionPips?: number;     // Commission courtier équivalente en pips (ex: 0.0)
   pauseAutoSurSetupHTF: boolean; // Met en pause dès qu'un Setup Maître HTF est confirmé
   pauseAutoSurTradeLTF: boolean; // Met en pause dès qu'un trade LTF est ouvert par le bot
   parametresSMC: Record<string, any>;
@@ -150,6 +159,13 @@ interface BacktestState {
   setAnneeCloud: (annee: string) => void;
   setTimeframeSauvegarde: (tf: string) => void;
   setJournalDest: (dest: 'global' | 'bias' | 'poi' | 'confirmation') => void;
+  // Paramètres réalistes de frais courtier (spread + commission en pips)
+  activerFraisCourtier: boolean;
+  spreadPips: number;
+  commissionPips: number;
+  setActiverFraisCourtier: (actif: boolean) => void;
+  setSpreadPips: (pips: number) => void;
+  setCommissionPips: (pips: number) => void;
   ouvrirPosition: (
     direction: 'long' | 'short',
     prixEntree: number,
@@ -246,6 +262,14 @@ export const useBacktestStore = create<BacktestState>()(
   journalDest: 'global', // Par défaut 'global', puis persistant selon le choix utilisateur
 
   setJournalDest: (dest) => set({ journalDest: dest }),
+
+  // Paramètres de frais courtier activés par défaut (1 pip de spread réaliste, 0 commission)
+  activerFraisCourtier: true,
+  spreadPips: 1.0,
+  commissionPips: 0.0,
+  setActiverFraisCourtier: (actif) => set({ activerFraisCourtier: actif }),
+  setSpreadPips: (pips) => set({ spreadPips: Math.max(0, Number(pips) || 0) }),
+  setCommissionPips: (pips) => set({ commissionPips: Math.max(0, Number(pips) || 0) }),
 
   // Contexte de restauration de replay (clic depuis le journal)
   contexteRestauration: null as ContexteRestaurationReplay | null,
@@ -742,10 +766,39 @@ export const useBacktestStore = create<BacktestState>()(
         }
       }
 
-      // Si le trade s'est fermé sur cette bougie, on calcule la durée réelle et on le passe en mode clôturé
+      // Si le trade s'est fermé sur cette bougie, on déduit les frais courtier réalistes et on le clôture
       if (positionMiseAJour.prixSortie !== undefined) {
-        if (positionMiseAJour.resultat !== 'missed' && Math.abs(positionMiseAJour.pnl || 0) < 0.05) {
-          positionMiseAJour.resultat = 'breakeven';
+        const { activerFraisCourtier, spreadPips, commissionPips, actif, paireCloud } = get();
+        const paireReference = actif && actif !== 'Aucun actif' ? actif : paireCloud;
+
+        if (positionMiseAJour.resultat !== 'missed') {
+          const pnlBrut = positionMiseAJour.pnl ?? 0;
+          positionMiseAJour.pnlBrut = pnlBrut;
+
+          // Déduit le coût réel du spread + commission sur le prix d'entrée pour refléter le net courtier
+          const impactFrais = calculerImpactFraisCourtier({
+            prixEntree: positionMiseAJour.prixEntree,
+            stopLoss: positionMiseAJour.stopLoss,
+            takeProfit: positionMiseAJour.takeProfit,
+            direction: positionMiseAJour.direction,
+            paire: paireReference,
+            spreadPips: activerFraisCourtier ? spreadPips : 0,
+            commissionPips: activerFraisCourtier ? commissionPips : 0,
+          });
+
+          const coutFraisPct =
+            positionMiseAJour.prixEntree > 0
+              ? (impactFrais.coutFraisPrix / positionMiseAJour.prixEntree) * 100
+              : 0;
+
+          positionMiseAJour.fraisTotalPips = impactFrais.fraisTotalPips;
+          positionMiseAJour.coutFraisEnR = impactFrais.coutFraisEnR;
+          positionMiseAJour.tailleStopLossPips = impactFrais.tailleStopLossPips;
+          positionMiseAJour.pnl = pnlBrut - coutFraisPct;
+
+          if (Math.abs(positionMiseAJour.pnl || 0) < 0.05) {
+            positionMiseAJour.resultat = 'breakeven';
+          }
         }
         // Calcul automatique de la durée réelle en bougies
         positionMiseAJour.indexSortie = prochainIndex;
@@ -883,19 +936,48 @@ export const useBacktestStore = create<BacktestState>()(
 
   // Fermeture manuelle de la position au prix actuel du marché
   fermerPositionManuellement: () => {
-    const { positionActive, donneesCompletes, indexCourant } = get();
+    const {
+      positionActive,
+      donneesCompletes,
+      indexCourant,
+      activerFraisCourtier,
+      spreadPips,
+      commissionPips,
+      actif,
+      paireCloud,
+    } = get();
     if (!positionActive) return;
 
     const bougieActuelle = donneesCompletes[indexCourant];
     const prixSortie = bougieActuelle.close;
+    const paireReference = actif && actif !== 'Aucun actif' ? actif : paireCloud;
 
     // Si la position n'était pas déclenchée, fermer manuellement revient à annuler l'ordre non déclenché (Missed)
     const etaitDeclenchee = positionActive.estDeclenchee ?? true;
-    const pnlCalculé = etaitDeclenchee
+    const pnlBrut = etaitDeclenchee
       ? (positionActive.direction === 'long'
         ? ((prixSortie - positionActive.prixEntree) / positionActive.prixEntree) * 100
         : ((positionActive.prixEntree - prixSortie) / positionActive.prixEntree) * 100)
       : 0;
+
+    const impactFrais = etaitDeclenchee
+      ? calculerImpactFraisCourtier({
+          prixEntree: positionActive.prixEntree,
+          stopLoss: positionActive.stopLoss,
+          takeProfit: positionActive.takeProfit,
+          direction: positionActive.direction,
+          paire: paireReference,
+          spreadPips: activerFraisCourtier ? spreadPips : 0,
+          commissionPips: activerFraisCourtier ? commissionPips : 0,
+        })
+      : null;
+
+    const coutFraisPct =
+      impactFrais && positionActive.prixEntree > 0
+        ? (impactFrais.coutFraisPrix / positionActive.prixEntree) * 100
+        : 0;
+
+    const pnlCalculé = etaitDeclenchee ? pnlBrut - coutFraisPct : 0;
 
     const resultatCalcule = !etaitDeclenchee
       ? 'missed'
@@ -911,7 +993,11 @@ export const useBacktestStore = create<BacktestState>()(
       dateSortie: bougieActuelle.time,
       indexSortie: indexCourant,
       dureeReelleBougies: indexCourant - positionActive.indexEntree,
+      pnlBrut: etaitDeclenchee ? pnlBrut : 0,
       pnl: pnlCalculé,
+      fraisTotalPips: impactFrais?.fraisTotalPips,
+      coutFraisEnR: impactFrais?.coutFraisEnR,
+      tailleStopLossPips: impactFrais?.tailleStopLossPips,
       resultat: resultatCalcule,
       estCloturee: true,
     };
@@ -1007,6 +1093,9 @@ export const useBacktestStore = create<BacktestState>()(
     anneeCloud: state.anneeCloud,
     timeframeSauvegarde: state.timeframeSauvegarde,
     journalDest: state.journalDest,
+    activerFraisCourtier: state.activerFraisCourtier,
+    spreadPips: state.spreadPips,
+    commissionPips: state.commissionPips,
     contexteRestauration: state.contexteRestauration,
     fundamentalModeEnabled: state.fundamentalModeEnabled,
     macroEvents: state.macroEvents,

@@ -20,6 +20,12 @@
  */
 
 import type { Bougie } from '@/lib/chartDataHelper';
+import {
+  calculerImpactFraisCourtier,
+  calculerMediane,
+  calculerResultatRNetApresFrais,
+  evaluerAlerteFraisStrategie,
+} from '@/lib/brokerFees';
 import type {
   VisualBox,
   VisualLabel,
@@ -70,6 +76,7 @@ export interface ParametresOrderBlocksVagues {
   activerPlanDeGuerre?: boolean;             // Active les règles Avant + Pendant la guerre (Maturation UT, Survie, R:R, BE 65%, CHoCH inverse)
   modeDelaiMaturation?: ModeDelaiMaturation; // 'AUTO_UT' (adapté au timeframe), 'MANUEL' ou 'AUCUN'
   delaiMaturationMinBougies?: number;        // Délai min (en bougies) utilisé en mode 'MANUEL' (défaut: 18)
+  delaiExpirationMaxBougies?: number;        // Expiration max d'un OB en bougies en mode 'MANUEL' (0 = illimité ; auto: M15=96b, H1=500b, H4=0)
   bougiesSurvieApresTouche?: number;         // Bougies de survie après contact avant entrée (défaut: 2 en Swing, 0 en <= M15 auto)
   rrMinimumEntree?: number;                  // Ratio R:R potentiel minimum exigé à l'entrée (défaut: 2.0)
   activerBreakeven65Pct?: boolean;           // Passe le SL à Breakeven à 65 % du chemin vers le TP (défaut: true)
@@ -78,6 +85,9 @@ export interface ParametresOrderBlocksVagues {
   rejeterEnlisementAvantEntree?: boolean;    // Refuse l'entrée si trop de bougies de survie restent clôturées dans l'OB (défaut: true)
   maxCloturesDansOBAvantEntree?: number;     // Maximum autorisé de bougies clôturées dans l'OB avant d'entrer (défaut: 2 sur 3)
   maxCloturesDansOBPendantGuerre?: number;  // Sortie d'urgence si N bougies clôturent dans l'OB avant Breakeven (défaut: 6 en Swing, 0 = off)
+  margeStopLossPct?: number;                 // Coussin en % de la hauteur de l'OB ajouté au-delà du bord pour le Stop Loss (défaut: 10 = 110 %)
+  spreadFraisPips?: number;                  // Frais courtier réalistes (spread + commission) en pips déduits de chaque trade (défaut catalogue: 1.0)
+  paireSymbole?: string;                     // Symbole optionnel (ex: 'EURUSD', 'USDJPY', 'XAUUSD') pour calibrer la taille exacte du pip
   afficherReperesGuerre?: boolean;           // Trace les lignes TP, BE 65% et SL -0.5R sur les OB actifs/en attente
   periodeEMATendance?: number;               // Période de l'EMA de tendance (défaut: 200)
   lookbackSweepBougies?: number;             // Fenêtre amont pour chercher la liquidité balayée (défaut: 100)
@@ -137,8 +147,10 @@ export interface OrderBlockVague {
   prixSLInitial?: number;
   prixBreakeven65Pct?: number;      // Niveau de prix correspondant à 65 % du trajet vers TP
   prixSlMoitie?: number;            // Niveau du Stop Loss resserré à -0.5R
-  rrInitial?: number;               // R:R potentiel calculé à l'entrée
-  resultatR?: number;               // Résultat final réalisé en R (+R, 0, -0.5, -1)
+  rrInitial?: number;               // R:R potentiel net calculé à l'entrée (après frais courtier si activés)
+  resultatR?: number;               // Résultat final réalisé en R (+R, 0, -0.5, -1, net des frais courtier)
+  coutFraisEnR?: number;            // Coût des frais courtier (spread + commission) en fraction de R
+  tailleStopLossPips?: number;      // Taille du Stop Loss initial en pips
   raisonSortie?: RaisonSortieGuerre;
   dureeMaturationBougies?: number;  // Bougies écoulées entre la cassure BOS et le 1er contact
   aSweepLiquiditeAvant: boolean;
@@ -166,6 +178,8 @@ export type CandidatOrderBlockVague = Omit<
   | 'prixSlMoitie'
   | 'rrInitial'
   | 'resultatR'
+  | 'coutFraisEnR'
+  | 'tailleStopLossPips'
   | 'raisonSortie'
   | 'dureeMaturationBougies'
   | 'aSweepLiquiditeAvant'
@@ -492,7 +506,8 @@ export function evaluerProtectionOBStructure(
   bougies: Bougie[],
   ob: CandidatOrderBlockVague,
   vague: CassureVagueStructure,
-  modeInvalidation: ModeInvalidationOB = 'MECHE_SL_REEL'
+  modeInvalidation: ModeInvalidationOB = 'MECHE_SL_REEL',
+  margeStopLossPct = 0
 ): OrderBlockVague {
   const contexteParDefaut = {
     aSweepLiquiditeAvant: false,
@@ -501,8 +516,11 @@ export function evaluerProtectionOBStructure(
   };
   const estModeSLReel = modeInvalidation !== 'CLOTURE';
   const estAchat = ob.direction === 1;
+  const hauteurOB = Math.max(0, ob.haut - ob.bas);
+  // Ajoute le coussin de sécurité (ex: 10 % de la hauteur de l'OB) au-delà du bord distal pour éviter les chasses aux mèches
+  const coussinSL = (Math.max(0, margeStopLossPct) / 100) * hauteurOB;
   const entreeInitiale = estAchat ? ob.haut : ob.bas;
-  const slInitial = estAchat ? ob.bas : ob.haut;
+  const slInitial = estAchat ? ob.bas - coussinSL : ob.haut + coussinSL;
   const risqueInitial = Math.abs(entreeInitiale - slInitial);
 
   const bCassure = bougies[vague.indexCassure];
@@ -518,15 +536,15 @@ export function evaluerProtectionOBStructure(
     const b = bougies[k];
     if (!b) continue;
 
-    // 1. Invalidation : par défaut dès que la mèche traverse la borne SL (100% vrai SL broker),
+    // 1. Invalidation : par défaut dès que la mèche traverse le Stop Loss (avec coussin éventuel),
     // ou uniquement en clôture si l'utilisateur choisit le mode CLOTURE
     const casseOB = estModeSLReel
       ? estAchat
-        ? b.low <= ob.bas
-        : b.high >= ob.haut
+        ? b.low <= slInitial
+        : b.high >= slInitial
       : estAchat
-        ? b.close < ob.bas
-        : b.close > ob.haut;
+        ? b.close < slInitial
+        : b.close > slInitial;
 
     if (casseOB) {
       const idxContact = indexTouche ?? k;
@@ -716,18 +734,21 @@ export function detecterPasTemporelSecondes(
 }
 
 /**
- * Calcule automatiquement les délais de maturation et de gestion adaptés à l'UT (validés sur 78 ans).
- * En <= M15, la maturation est désactivée pour respecter le cycle des sessions Londres / NY.
+ * Calcule automatiquement les délais de maturation, d'expiration et de gestion adaptés à l'UT (validés sur 78 ans).
+ * - <= M15 : pas de délai min, mais expiration à 96 bougies (24h) pour éliminer les vieux OB perdants.
+ * - M30 / H1 : fenêtre optimale 48 à 500 bougies (2 jours à 3 semaines).
+ * - H4 / >= D1 : maturation minimale (18b / 24b) sans expiration forcée (0 = illimité).
  *
  * Exemple :
- * const delais = resoudreDelaisPlanDeGuerre(14400, { modeDelaiMaturation: 'AUTO_UT' });
- * // delais => { delaiMaturationBougies: 18, bougiesSurvie: 2, bougiesReductionSL: 18 }
+ * const delais = resoudreDelaisPlanDeGuerre(3600, { modeDelaiMaturation: 'AUTO_UT' });
+ * // delais => { delaiMaturationBougies: 48, delaiExpirationMaxBougies: 500, bougiesSurvie: 2, bougiesReductionSL: 18 }
  */
 export function resoudreDelaisPlanDeGuerre(
   pasSecondes: number,
   parametres: ParametresOrderBlocksVagues
 ): {
   delaiMaturationBougies: number;
+  delaiExpirationMaxBougies: number;
   bougiesSurvie: number;
   bougiesReductionSL: number;
 } {
@@ -738,6 +759,7 @@ export function resoudreDelaisPlanDeGuerre(
   if (mode === 'MANUEL') {
     return {
       delaiMaturationBougies: Math.max(0, Math.round(Number(parametres.delaiMaturationMinBougies ?? 18))),
+      delaiExpirationMaxBougies: Math.max(0, Math.round(Number(parametres.delaiExpirationMaxBougies ?? 0))),
       bougiesSurvie: survieDefaut,
       bougiesReductionSL: reductionDefaut,
     };
@@ -746,26 +768,42 @@ export function resoudreDelaisPlanDeGuerre(
   if (mode === 'AUCUN') {
     return {
       delaiMaturationBougies: 0,
+      delaiExpirationMaxBougies: 0,
       bougiesSurvie: survieDefaut,
       bougiesReductionSL: reductionDefaut,
     };
   }
 
-  // Mode AUTO_UT : proportionnel à l'UT du graphique
+  // Mode AUTO_UT : proportionnel à l'UT du graphique (calibré sur 78 années-paires)
   if (pasSecondes <= 900) {
-    // Intraday <= M15 : pas de délai inter-sessions
-    return { delaiMaturationBougies: 0, bougiesSurvie: 0, bougiesReductionSL: 0 };
+    // Intraday <= M15 : pas de maturation min, mais expiration au bout de 96 bougies (24 heures)
+    return { delaiMaturationBougies: 0, delaiExpirationMaxBougies: 96, bougiesSurvie: 0, bougiesReductionSL: 0 };
   }
   if (pasSecondes <= 3600) {
-    // M30 / H1 : demande 24 bougies d'écart avant le retour
-    return { delaiMaturationBougies: 24, bougiesSurvie: survieDefaut, bougiesReductionSL: reductionDefaut };
+    // M30 / H1 : attendre 48 bougies (2 jours) et laisser expirer après 500 bougies (3 semaines)
+    return {
+      delaiMaturationBougies: 48,
+      delaiExpirationMaxBougies: 500,
+      bougiesSurvie: survieDefaut,
+      bougiesReductionSL: reductionDefaut,
+    };
   }
   if (pasSecondes <= 14400) {
-    // H4 : cœur optimal 18 bougies (3 jours) + 2 bougies de survie (8h)
-    return { delaiMaturationBougies: 18, bougiesSurvie: survieDefaut, bougiesReductionSL: reductionDefaut };
+    // H4 : 18 bougies (3 jours) de maturation, sans expiration forcée
+    return {
+      delaiMaturationBougies: 18,
+      delaiExpirationMaxBougies: 0,
+      bougiesSurvie: survieDefaut,
+      bougiesReductionSL: reductionDefaut,
+    };
   }
-  // >= D1 : 24 bougies de maturation
-  return { delaiMaturationBougies: 24, bougiesSurvie: survieDefaut, bougiesReductionSL: reductionDefaut };
+  // >= D1 : 24 bougies de maturation, sans expiration forcée
+  return {
+    delaiMaturationBougies: 24,
+    delaiExpirationMaxBougies: 0,
+    bougiesSurvie: survieDefaut,
+    bougiesReductionSL: reductionDefaut,
+  };
 }
 
 /**
@@ -797,7 +835,12 @@ export function evaluerPlanDeGuerreOB(
   obBase: OrderBlockVague,
   vague: CassureVagueStructure,
   options: {
-    delais: { delaiMaturationBougies: number; bougiesSurvie: number; bougiesReductionSL: number };
+    delais: {
+      delaiMaturationBougies: number;
+      delaiExpirationMaxBougies?: number;
+      bougiesSurvie: number;
+      bougiesReductionSL: number;
+    };
     modeInvalidation: ModeInvalidationOB;
     rrMinimumEntree: number;
     activerBreakeven65Pct: boolean;
@@ -805,16 +848,33 @@ export function evaluerPlanDeGuerreOB(
     rejeterEnlisementAvantEntree?: boolean;
     maxCloturesDansOBAvantEntree?: number;
     maxCloturesDansOBPendantGuerre?: number;
+    margeStopLossPct?: number;
+    spreadFraisPips?: number;
+    paireSymbole?: string;
   },
   chochParIndex: Map<number, 1 | -1>
 ): { qualifie: boolean; ob?: OrderBlockVague } {
   const estAchat = vague.direction === 1;
   const estModeSLReel = options.modeInvalidation !== 'CLOTURE';
-  const slInitial = estAchat ? obBase.bas : obBase.haut;
+  const hauteurOB = Math.max(0, obBase.haut - obBase.bas);
+  // Coussin de sécurité sous l'OB (en achat) ou au-dessus (en vente) pour protéger contre les balayages de mèches
+  const coussinSL = (Math.max(0, Number(options.margeStopLossPct ?? 0)) / 100) * hauteurOB;
+  const slInitial = estAchat ? obBase.bas - coussinSL : obBase.haut + coussinSL;
+  const borneBasZone = Math.min(estAchat ? obBase.haut : obBase.bas, slInitial);
+  const borneHautZone = Math.max(estAchat ? obBase.haut : obBase.bas, slInitial);
   const tp = obBase.prixObjectifBOS;
 
-  // 1️⃣ OB pas encore touché : on conserve la zone visible avec les futurs niveaux de gestion
+  const expirationMaxBougies = Math.max(
+    0,
+    Math.round(Number(options.delais.delaiExpirationMaxBougies ?? 0))
+  );
+
+  // 1️⃣ OB pas encore touché : on vérifie qu'il n'est pas déjà expiré, puis on expose ses futurs niveaux
   if (!obBase.estTouche || obBase.indexTouche === undefined) {
+    const ageActuelBougies = Math.max(0, bougies.length - 1 - vague.indexCassure);
+    if (expirationMaxBougies > 0 && ageActuelBougies > expirationMaxBougies) {
+      return { qualifie: false };
+    }
     const prixEntree = estAchat ? obBase.haut : obBase.bas;
     const risque = Math.abs(prixEntree - slInitial);
     const rrInitial = risque > 1e-9 ? Number((Math.abs(tp - prixEntree) / risque).toFixed(2)) : 0;
@@ -832,15 +892,18 @@ export function evaluerPlanDeGuerreOB(
         prixBreakeven65Pct,
         prixSlMoitie,
         rrInitial,
-        dureeMaturationBougies: Math.max(0, bougies.length - 1 - vague.indexCassure),
+        dureeMaturationBougies: ageActuelBougies,
       },
     };
   }
 
-  // 2️⃣ AVANT LA GUERRE : Vérification de la maturation en bougies de l'UT
+  // 2️⃣ AVANT LA GUERRE : Vérification de la fenêtre d'âge [maturation min .. expiration max]
   const indexTouche = obBase.indexTouche;
   const dureeMaturation = indexTouche - vague.indexCassure;
   if (dureeMaturation < options.delais.delaiMaturationBougies) {
+    return { qualifie: false };
+  }
+  if (expirationMaxBougies > 0 && dureeMaturation > expirationMaxBougies) {
     return { qualifie: false };
   }
 
@@ -900,7 +963,7 @@ export function evaluerPlanDeGuerreOB(
       let nbCloturesSurvieDansOB = 0;
       for (let k = indexTouche; k <= indexEntree; k++) {
         const bSurvie = bougies[k];
-        if (bSurvie && bSurvie.close >= obBase.bas && bSurvie.close <= obBase.haut) {
+        if (bSurvie && bSurvie.close >= borneBasZone && bSurvie.close <= borneHautZone) {
           nbCloturesSurvieDansOB++;
         }
       }
@@ -918,11 +981,27 @@ export function evaluerPlanDeGuerreOB(
   }
 
   const rrBrut = Math.abs(tp - prixEntree) / risque;
-  if (rrBrut < options.rrMinimumEntree || rrBrut > 50) {
+  const spreadFraisPips = Math.max(0, Number(options.spreadFraisPips ?? 0));
+  const impactFrais =
+    spreadFraisPips > 0
+      ? calculerImpactFraisCourtier({
+          prixEntree,
+          stopLoss: slInitial,
+          takeProfit: tp,
+          direction: estAchat ? 'long' : 'short',
+          paire: options.paireSymbole,
+          spreadPips: spreadFraisPips,
+        })
+      : null;
+  const coutFraisEnR = impactFrais?.coutFraisEnR ?? 0;
+  const tailleStopLossPips = impactFrais?.tailleStopLossPips;
+  const rrNet = Math.max(0, rrBrut - coutFraisEnR);
+
+  if (rrNet < options.rrMinimumEntree || rrBrut > 50) {
     return { qualifie: false };
   }
 
-  const rrInitial = Number(rrBrut.toFixed(2));
+  const rrInitial = Number(rrNet.toFixed(2));
   const prixBreakeven65Pct = estAchat
     ? prixEntree + 0.65 * (tp - prixEntree)
     : prixEntree - 0.65 * (prixEntree - tp);
@@ -939,7 +1018,9 @@ export function evaluerPlanDeGuerreOB(
         prixBreakeven65Pct,
         prixSlMoitie,
         rrInitial,
-        resultatR: -1,
+        resultatR: calculerResultatRNetApresFrais(-1, coutFraisEnR),
+        coutFraisEnR,
+        tailleStopLossPips,
         raisonSortie: 'SL_INITIAL',
         dureeMaturationBougies: dureeMaturation,
       },
@@ -954,11 +1035,11 @@ export function evaluerPlanDeGuerreOB(
     Math.round(Number(options.maxCloturesDansOBPendantGuerre ?? 0))
   );
 
-  // Compte déjà les clôtures dans l'OB observées entre le contact et l'entrée pour détecter un enlisement prolongé
+  // Compte déjà les clôtures dans la zone OB (+ coussin) observées entre le contact et l'entrée
   let cloturesDansOBCumulees = 0;
   for (let k = indexTouche; k <= indexEntree; k++) {
     const bObs = bougies[k];
-    if (bObs && bObs.close >= obBase.bas && bObs.close <= obBase.haut) {
+    if (bObs && bObs.close >= borneBasZone && bObs.close <= borneHautZone) {
       cloturesDansOBCumulees++;
     }
   }
@@ -977,15 +1058,16 @@ export function evaluerPlanDeGuerreOB(
         : b.close > slCourant;
 
     if (slTouche) {
-      let resultatR = -1;
+      let resultatRBrut = -1;
       let statutFinal: StatutProtectionOB = 'CASSE';
       if (raisonSlCourant === 'BREAKEVEN_65PCT') {
-        resultatR = 0;
+        resultatRBrut = 0;
         statutFinal = 'BREAKEVEN';
       } else if (raisonSlCourant === 'SL_REDUIT_MOITIE') {
-        resultatR = -0.5;
+        resultatRBrut = -0.5;
         statutFinal = 'CASSE';
       }
+      const resultatR = calculerResultatRNetApresFrais(resultatRBrut, coutFraisEnR);
       return {
         qualifie: true,
         ob: {
@@ -1000,6 +1082,8 @@ export function evaluerPlanDeGuerreOB(
           prixSlMoitie,
           rrInitial,
           resultatR,
+          coutFraisEnR,
+          tailleStopLossPips,
           raisonSortie: raisonSlCourant,
           dureeMaturationBougies: dureeMaturation,
         },
@@ -1030,6 +1114,8 @@ export function evaluerPlanDeGuerreOB(
           prixSlMoitie,
           rrInitial,
           resultatR: rrInitial,
+          coutFraisEnR,
+          tailleStopLossPips,
           raisonSortie: 'TP_ATTEINT',
           dureeMaturationBougies: dureeMaturation,
         },
@@ -1046,7 +1132,7 @@ export function evaluerPlanDeGuerreOB(
     }
 
     // Règle 1b : Sortie d'urgence si le prix s'enlise dans l'OB (ex: 6 bougies H4 clôturées dedans avant Breakeven)
-    if (b.close >= obBase.bas && b.close <= obBase.haut) {
+    if (b.close >= borneBasZone && b.close <= borneHautZone) {
       cloturesDansOBCumulees++;
     }
     if (
@@ -1055,7 +1141,10 @@ export function evaluerPlanDeGuerreOB(
       cloturesDansOBCumulees >= maxCloturesPendantGuerre
     ) {
       const pnlBrut = estAchat ? b.close - prixEntree : prixEntree - b.close;
-      const resultatR = Number((pnlBrut / risque).toFixed(2));
+      const resultatR = calculerResultatRNetApresFrais(
+        Number((pnlBrut / risque).toFixed(2)),
+        coutFraisEnR
+      );
       const statutFinal: StatutProtectionOB =
         resultatR > 0 ? 'PROTEGE' : resultatR < 0 ? 'CASSE' : 'BREAKEVEN';
       return {
@@ -1072,6 +1161,8 @@ export function evaluerPlanDeGuerreOB(
           prixSlMoitie,
           rrInitial,
           resultatR,
+          coutFraisEnR,
+          tailleStopLossPips,
           raisonSortie: 'SORTIE_ENLISEMENT_OB',
           dureeMaturationBougies: dureeMaturation,
         },
@@ -1081,7 +1172,10 @@ export function evaluerPlanDeGuerreOB(
     // Règle 2 : Évacuation défensive sur confirmation d'un CHoCH opposé (améliore le Winrate & réduit le DD)
     if (options.sortirSurChochInverse && chochParIndex.get(k) === -vague.direction) {
       const pnlBrut = estAchat ? b.close - prixEntree : prixEntree - b.close;
-      const resultatR = Number((pnlBrut / risque).toFixed(2));
+      const resultatR = calculerResultatRNetApresFrais(
+        Number((pnlBrut / risque).toFixed(2)),
+        coutFraisEnR
+      );
       const statutFinal: StatutProtectionOB =
         resultatR > 0 ? 'PROTEGE' : resultatR < 0 ? 'CASSE' : 'BREAKEVEN';
       return {
@@ -1098,6 +1192,8 @@ export function evaluerPlanDeGuerreOB(
           prixSlMoitie,
           rrInitial,
           resultatR,
+          coutFraisEnR,
+          tailleStopLossPips,
           raisonSortie: 'RETRAITE_CHOCH_INVERSE',
           dureeMaturationBougies: dureeMaturation,
         },
@@ -1402,6 +1498,11 @@ export function calculerOrderBlocksProtegesVagues(
     0,
     Math.round(Number(parametres.maxCloturesDansOBPendantGuerre ?? 6))
   );
+  // Coussin de 10 % par défaut (SL à 110 % de l'OB) : validé sur 78 années-paires comme meilleur compromis régularité/perte max
+  const margeStopLossPct = Math.max(0, Math.min(50, Number(parametres.margeStopLossPct ?? 10)));
+  // Frais courtier réalistes en pips (0 par défaut en appel pur, 1.0 pip par défaut dans le catalogue de l'application)
+  const spreadFraisPips = Math.max(0, Math.min(50, Number(parametres.spreadFraisPips ?? 0)));
+  const paireSymbole = parametres.paireSymbole;
   const afficherReperesGuerre = parametres.afficherReperesGuerre !== false;
   const periodeEMATendance = Math.max(20, Math.min(500, Math.round(Number(parametres.periodeEMATendance ?? 200))));
   const lookbackSweepBougies = Math.max(15, Math.min(300, Math.round(Number(parametres.lookbackSweepBougies ?? 100))));
@@ -1450,7 +1551,8 @@ export function calculerOrderBlocksProtegesVagues(
         bougiesAnalyse,
         c,
         vague,
-        modeInvalidationOB
+        modeInvalidationOB,
+        margeStopLossPct
       );
       if (rejeterOBZonePremium && obBase.zoneFibonacci === 'PREMIUM_SUP_50') {
         continue;
@@ -1497,6 +1599,9 @@ export function calculerOrderBlocksProtegesVagues(
             rejeterEnlisementAvantEntree,
             maxCloturesDansOBAvantEntree,
             maxCloturesDansOBPendantGuerre,
+            margeStopLossPct,
+            spreadFraisPips,
+            paireSymbole,
           },
           chochParIndex
         );
@@ -1665,18 +1770,59 @@ export function calculerOrderBlocksProtegesVagues(
           label: modeVisuel === 'COMPLET' ? '⚔️ SL -0.5R' : undefined,
         });
       }
+
+      if (margeStopLossPct > 0 && ob.prixSLInitial !== undefined) {
+        lignes.push({
+          id: `${ob.id}-sl-coussin`,
+          prix: ob.prixSLInitial,
+          dateDebut: debutRepere,
+          dateFin: derniereBougie.time,
+          couleur: '#EF4444',
+          epaisseur: 1,
+          style: 'dashed',
+          label: modeVisuel === 'COMPLET' ? `🛑 SL (+${margeStopLossPct}%)` : undefined,
+        });
+      }
     }
   }
 
-  // Badge récapitulatif directement lisible sur la dernière bougie (Winrate + R:R + PF)
+  // Badge récapitulatif directement lisible sur la dernière bougie (Winrate + R:R + PF + impact frais courtier)
   if (afficherBandeauStats && derniereBougie) {
     const fmtStats = (s: StatsVagueOB) =>
       `${s.tauxProtectionPourcent}% (${s.proteges}/${s.proteges + s.casses + s.breakevens}) · RRm ${s.rrMoyen} · PF ${s.profitFactor}`;
+
+    let texteFrais = '';
+    if (spreadFraisPips > 0) {
+      const obsResolus = orderBlocks.filter(
+        (o) =>
+          o.coutFraisEnR !== undefined &&
+          (o.statut === 'PROTEGE' || o.statut === 'CASSE' || o.statut === 'BREAKEVEN')
+      );
+      if (obsResolus.length > 0) {
+        const coutMoyenFraisEnR =
+          obsResolus.reduce((acc, o) => acc + (o.coutFraisEnR ?? 0), 0) / obsResolus.length;
+        const slMedianPips = calculerMediane(
+          obsResolus.map((o) => o.tailleStopLossPips ?? 0).filter((v) => v > 0)
+        );
+        const esperanceNetteR = global.totalR / obsResolus.length;
+        const diagFrais = evaluerAlerteFraisStrategie({
+          esperanceBruteR: esperanceNetteR + coutMoyenFraisEnR,
+          coutMoyenFraisEnR,
+          stopLossMedianPips: slMedianPips,
+          fraisTotalPips: spreadFraisPips,
+          totalTrades: obsResolus.length,
+        });
+        const pictoFrais =
+          diagFrais.niveau === 'DANGER' ? '🚨' : diagFrais.niveau === 'ATTENTION' ? '⚠️' : '💸';
+        texteFrais = ` | ${pictoFrais} Frais ${spreadFraisPips}p (-${coutMoyenFraisEnR.toFixed(2)}R/tr)`;
+      }
+    }
+
     labels.push({
       id: 'ob-vagues-resume-stats',
       prix: derniereBougie.high,
       date: derniereBougie.time,
-      texte: `📊 V1: ${fmtStats(vague1)} | V2: ${fmtStats(vague2)} | Tot: ${global.totalR >= 0 ? '+' : ''}${global.totalR}R`,
+      texte: `📊 V1: ${fmtStats(vague1)} | V2: ${fmtStats(vague2)} | Tot: ${global.totalR >= 0 ? '+' : ''}${global.totalR}R${texteFrais}`,
       couleur: '#FFFFFF',
       couleurFond: '#1E293B',
       position: 'above',

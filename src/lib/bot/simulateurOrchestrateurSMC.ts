@@ -22,6 +22,11 @@ import {
   detecterDojisAvecPlage,
   convertirTempsEnMs,
 } from '@/lib/indicators/favoris/sandboxDojiShvedPlage';
+import {
+  calculerImpactFraisCourtier,
+  calculerMediane,
+  evaluerAlerteFraisStrategie,
+} from '@/lib/brokerFees';
 
 /**
  * Options du Mode Fractal Multi-Timeframe (Setup LTF ou Order Blocks à l'intérieur de la plage d'un Setup Maître HTF)
@@ -71,6 +76,8 @@ export function executerSimulationOrchestrateurSMC(
     timeframe?: string;
     donneesM1?: Bougie[];
     modeFractal?: OptionsModeFractalHTFVersLTF;
+    spreadPips?: number;
+    commissionPips?: number;
   } = {}
 ): RapportPerformance {
   if (options.modeFractal?.actif) {
@@ -79,6 +86,9 @@ export function executerSimulationOrchestrateurSMC(
   const capitalInitial = options.capitalInitial ?? 10000;
   const risquePourcent = options.risquePourcent ?? 1.0;
   const parametresSMC = options.parametresSMC ?? {};
+  const spreadPips = Math.max(0, Number(options.spreadPips) || 0);
+  const commissionPips = Math.max(0, Number(options.commissionPips) || 0);
+  const fraisTotalPipsConfig = Number((spreadPips + commissionPips).toFixed(2));
 
   if (!bougies || bougies.length < 20) {
     return {
@@ -133,6 +143,10 @@ export function executerSimulationOrchestrateurSMC(
   let totalTradesGagnants = 0;
   let totalTradesPerdants = 0;
   let totalTradesBreakeven = 0;
+  let totalFraisMontant = 0;
+  let sommeCoutFraisEnR = 0;
+  let sommeRBrut = 0;
+  const listeStopLossPips: number[] = [];
 
   const courbeEquity: Array<{ date: string; capital: number }> = [
     {
@@ -186,7 +200,18 @@ export function executerSimulationOrchestrateurSMC(
     const risqueMontant = (capitalActuel * risquePourcent) / 100;
     const distanceSL = Math.max(0.0001, Math.abs(prixEntreeReel - s.prixSL));
     const distanceTP = Math.max(0.0001, Math.abs(s.prixTP - prixEntreeReel));
-    const ratioRR = Number((distanceTP / distanceSL).toFixed(2));
+    const ratioRRBrut = Number((distanceTP / distanceSL).toFixed(2));
+    const impactFrais = calculerImpactFraisCourtier({
+      prixEntree: prixEntreeReel,
+      stopLoss: s.prixSL,
+      takeProfit: s.prixTP,
+      direction,
+      paire: options.paire,
+      spreadPips,
+      commissionPips,
+    });
+    const fraisMontant = Number((risqueMontant * impactFrais.coutFraisEnR).toFixed(2));
+    const ratioRR = Number(Math.max(0, ratioRRBrut - impactFrais.coutFraisEnR).toFixed(2));
 
     // 4. Suivi bougie par bougie après la 3ème bougie de confirmation (priorité conservatrice au SL si même bougie)
     let resultat: 'win' | 'loss' | 'breakeven' = 'breakeven';
@@ -194,6 +219,7 @@ export function executerSimulationOrchestrateurSMC(
     let indexSortie = idxConf;
     let dateSortie = dateEntreeReelle;
     let pnlMontant = 0;
+    let rBrutTrade = 0;
 
     for (let m = idxConf + 1; m < bougies.length; m++) {
       const bm = bougies[m];
@@ -205,7 +231,8 @@ export function executerSimulationOrchestrateurSMC(
         prixSortie = s.prixSL;
         indexSortie = m;
         dateSortie = bm.time;
-        pnlMontant = -risqueMontant;
+        rBrutTrade = -1;
+        pnlMontant = Number((-risqueMontant - fraisMontant).toFixed(2));
         totalTradesPerdants++;
         totalPertesMontant += Math.abs(pnlMontant);
         break;
@@ -215,9 +242,11 @@ export function executerSimulationOrchestrateurSMC(
         prixSortie = s.prixTP;
         indexSortie = m;
         dateSortie = bm.time;
-        pnlMontant = Number((risqueMontant * ratioRR).toFixed(2));
+        rBrutTrade = ratioRRBrut;
+        pnlMontant = Number((risqueMontant * ratioRRBrut - fraisMontant).toFixed(2));
         totalTradesGagnants++;
-        totalGainsMontant += pnlMontant;
+        if (pnlMontant >= 0) totalGainsMontant += pnlMontant;
+        else totalPertesMontant += Math.abs(pnlMontant);
         sommeRRGagnants += ratioRR;
         break;
       }
@@ -225,9 +254,18 @@ export function executerSimulationOrchestrateurSMC(
 
     if (resultat === 'breakeven') {
       totalTradesBreakeven++;
+      if (fraisMontant > 0) {
+        pnlMontant = -fraisMontant;
+        totalPertesMontant += fraisMontant;
+      }
     } else {
       dernierIndexSortie = indexSortie;
     }
+
+    totalFraisMontant += fraisMontant;
+    sommeCoutFraisEnR += impactFrais.coutFraisEnR;
+    sommeRBrut += rBrutTrade;
+    listeStopLossPips.push(impactFrais.tailleStopLossPips);
 
     capitalActuel = Number((capitalActuel + pnlMontant).toFixed(2));
 
@@ -257,6 +295,9 @@ export function executerSimulationOrchestrateurSMC(
       pnlPourcentage: Number(((pnlMontant / capitalInitial) * 100).toFixed(2)),
       ratioRR,
       dureeBougies: Math.max(1, indexSortie - idxConf),
+      fraisMontant,
+      coutFraisEnR: impactFrais.coutFraisEnR,
+      tailleStopLossPips: impactFrais.tailleStopLossPips,
       commentaire: `Palier: ${s.palierTPVise || 'AUTO'} (TP${s.ordreTP || 1}) · Score Shved: ${s.scoreShved}/100`,
     };
 
@@ -289,6 +330,19 @@ export function executerSimulationOrchestrateurSMC(
   const pnlNetMontant = Number((capitalActuel - capitalInitial).toFixed(2));
   const pnlNetPourcentage = Number(((pnlNetMontant / capitalInitial) * 100).toFixed(2));
 
+  const coutMoyenFraisEnR =
+    totalTrades > 0 ? Number((sommeCoutFraisEnR / totalTrades).toFixed(3)) : 0;
+  const esperanceBruteR =
+    tradesTermines > 0 ? Number((sommeRBrut / tradesTermines).toFixed(3)) : 0;
+  const stopLossMedianPips = calculerMediane(listeStopLossPips);
+  const diagnosticFrais = evaluerAlerteFraisStrategie({
+    esperanceBruteR,
+    coutMoyenFraisEnR,
+    stopLossMedianPips,
+    fraisTotalPips: fraisTotalPipsConfig,
+    totalTrades,
+  });
+
   return {
     botId: 'bot-orchestrateur-smc',
     botNom: "Chef d'Orchestre SMC (Doji + Shved + UOP)",
@@ -309,6 +363,14 @@ export function executerSimulationOrchestrateurSMC(
     profitFactor,
     maxDrawdownPourcentage,
     ratioRRMoyen,
+    fraisTotalPips: fraisTotalPipsConfig,
+    totalFraisMontant: Number(totalFraisMontant.toFixed(2)),
+    coutMoyenFraisEnR: diagnosticFrais.coutMoyenFraisEnR,
+    stopLossMedianPips: diagnosticFrais.stopLossMedianPips,
+    esperanceBruteR: diagnosticFrais.esperanceBruteR,
+    esperanceNetteR: diagnosticFrais.esperanceNetteR,
+    niveauAlerteFrais: diagnosticFrais.niveau,
+    messageAlerteFrais: diagnosticFrais.message,
     courbeEquity,
     trades,
   };
@@ -753,12 +815,17 @@ export function executerSimulationFractaleHTFVersLTF(
     timeframe?: string;
     donneesM1?: Bougie[];
     modeFractal?: OptionsModeFractalHTFVersLTF;
+    spreadPips?: number;
+    commissionPips?: number;
   } = {},
   outSetupsHTFValides?: SetupOrchestreSMC[]
 ): RapportPerformance {
   const capitalInitial = options.capitalInitial ?? 10000;
   const risquePourcent = options.risquePourcent ?? 1.0;
   const parametresSMC = options.parametresSMC ?? {};
+  const spreadPips = Math.max(0, Number(options.spreadPips) || 0);
+  const commissionPips = Math.max(0, Number(options.commissionPips) || 0);
+  const fraisTotalPipsConfig = Number((spreadPips + commissionPips).toFixed(2));
 
   const mf = options.modeFractal;
   const tfHTF = mf?.timeframeHTF || '4h';
@@ -941,6 +1008,10 @@ export function executerSimulationFractaleHTFVersLTF(
   let totalTradesGagnants = 0;
   let totalTradesPerdants = 0;
   let totalTradesBreakeven = 0;
+  let totalFraisMontant = 0;
+  let sommeCoutFraisEnR = 0;
+  let sommeRBrut = 0;
+  const listeStopLossPips: number[] = [];
 
   const courbeEquity: Array<{ date: string; capital: number }> = [
     {
@@ -971,21 +1042,38 @@ export function executerSimulationFractaleHTFVersLTF(
   }) => {
     const distanceSL = Math.max(0.0001, Math.abs(params.prixEntree - params.stopLoss));
     const distanceTP = Math.max(0.0001, Math.abs(params.takeProfit - params.prixEntree));
-    const ratioRR = Number((distanceTP / distanceSL).toFixed(2));
+    const ratioRRBrut = Number((distanceTP / distanceSL).toFixed(2));
     const risqueMontant = (capitalActuel * risquePourcent) / 100;
 
+    // Déduction réaliste des frais courtier sur la taille réelle du Stop Loss LTF
+    const impactFrais = calculerImpactFraisCourtier({
+      prixEntree: params.prixEntree,
+      stopLoss: params.stopLoss,
+      takeProfit: params.takeProfit,
+      direction: params.estAchat ? 'long' : 'short',
+      paire: options.paire,
+      spreadPips,
+      commissionPips,
+    });
+    const fraisMontant = Number((risqueMontant * impactFrais.coutFraisEnR).toFixed(2));
+    const ratioRR = Number(Math.max(0, ratioRRBrut - impactFrais.coutFraisEnR).toFixed(2));
+
     let pnlMontant = 0;
+    let rBrutTrade = 0;
     if (params.resultat === 'win') {
-      pnlMontant = Number((risqueMontant * ratioRR).toFixed(2));
+      rBrutTrade = ratioRRBrut;
+      pnlMontant = Number((risqueMontant * ratioRRBrut - fraisMontant).toFixed(2));
       totalTradesGagnants++;
-      totalGainsMontant += pnlMontant;
+      if (pnlMontant >= 0) totalGainsMontant += pnlMontant;
+      else totalPertesMontant += Math.abs(pnlMontant);
       sommeRRGagnants += ratioRR;
       dernierTempsSortieGlobalMs = Math.max(
         dernierTempsSortieGlobalMs,
         convertirTempsEnMs(params.dateSortie)
       );
     } else if (params.resultat === 'loss') {
-      pnlMontant = -risqueMontant;
+      rBrutTrade = -1;
+      pnlMontant = Number((-risqueMontant - fraisMontant).toFixed(2));
       totalTradesPerdants++;
       totalPertesMontant += Math.abs(pnlMontant);
       dernierTempsSortieGlobalMs = Math.max(
@@ -994,7 +1082,16 @@ export function executerSimulationFractaleHTFVersLTF(
       );
     } else {
       totalTradesBreakeven++;
+      if (fraisMontant > 0) {
+        pnlMontant = -fraisMontant;
+        totalPertesMontant += fraisMontant;
+      }
     }
+
+    totalFraisMontant += fraisMontant;
+    sommeCoutFraisEnR += impactFrais.coutFraisEnR;
+    sommeRBrut += rBrutTrade;
+    listeStopLossPips.push(impactFrais.tailleStopLossPips);
 
     capitalActuel = Number((capitalActuel + pnlMontant).toFixed(2));
     if (capitalActuel > capitalPicMax) {
@@ -1020,6 +1117,9 @@ export function executerSimulationFractaleHTFVersLTF(
       pnlPourcentage: Number(((pnlMontant / capitalInitial) * 100).toFixed(2)),
       ratioRR,
       dureeBougies: Math.max(1, params.dureeBougies),
+      fraisMontant,
+      coutFraisEnR: impactFrais.coutFraisEnR,
+      tailleStopLossPips: impactFrais.tailleStopLossPips,
       commentaire: params.commentaire,
       metaFractal: params.metaFractal,
     });
@@ -1387,6 +1487,18 @@ export function executerSimulationFractaleHTFVersLTF(
   const pnlNetPourcentage = Number(((pnlNetMontant / capitalInitial) * 100).toFixed(2));
 
   const analyticsOrderBlocks = calculerAnalyticsOrderBlocks(trades, setupsHTFValides.length);
+  const coutMoyenFraisEnR =
+    totalTrades > 0 ? Number((sommeCoutFraisEnR / totalTrades).toFixed(3)) : 0;
+  const esperanceBruteR =
+    tradesTermines > 0 ? Number((sommeRBrut / tradesTermines).toFixed(3)) : 0;
+  const stopLossMedianPips = calculerMediane(listeStopLossPips);
+  const diagnosticFrais = evaluerAlerteFraisStrategie({
+    esperanceBruteR,
+    coutMoyenFraisEnR,
+    stopLossMedianPips,
+    fraisTotalPips: fraisTotalPipsConfig,
+    totalTrades,
+  });
 
   return {
     botId: 'bot-orchestrateur-smc-fractal',
@@ -1408,6 +1520,14 @@ export function executerSimulationFractaleHTFVersLTF(
     profitFactor,
     maxDrawdownPourcentage,
     ratioRRMoyen,
+    fraisTotalPips: fraisTotalPipsConfig,
+    totalFraisMontant: Number(totalFraisMontant.toFixed(2)),
+    coutMoyenFraisEnR: diagnosticFrais.coutMoyenFraisEnR,
+    stopLossMedianPips: diagnosticFrais.stopLossMedianPips,
+    esperanceBruteR: diagnosticFrais.esperanceBruteR,
+    esperanceNetteR: diagnosticFrais.esperanceNetteR,
+    niveauAlerteFrais: diagnosticFrais.niveau,
+    messageAlerteFrais: diagnosticFrais.message,
     courbeEquity,
     trades,
     analyticsOrderBlocks,
@@ -1433,6 +1553,8 @@ export function executerTournoiVariantesFractales(
     timeframe?: string;
     donneesM1?: Bougie[];
     modeFractal?: OptionsModeFractalHTFVersLTF;
+    spreadPips?: number;
+    commissionPips?: number;
   } = {}
 ): ResultatVarianteTournoi[] {
   const mf = options.modeFractal || { actif: true };
@@ -1486,8 +1608,11 @@ export function executerTournoiVariantesFractales(
     (s) => s.statut === 'CONFIRME' && s.prixTP !== undefined && s.prixSL !== undefined
   );
 
-  // Calcul espérance moyenne en R à partir d'un rapport
+  // Calcul espérance moyenne nette en R (après frais courtier si configurés)
   const calculerEsperanceR = (rapport: RapportPerformance): number => {
+    if (typeof rapport.esperanceNetteR === 'number') {
+      return Number(rapport.esperanceNetteR.toFixed(2));
+    }
     const termines = rapport.tradesGagnants + rapport.tradesPerdants;
     if (termines === 0) return 0;
     let totalR = 0;
@@ -1505,6 +1630,8 @@ export function executerTournoiVariantesFractales(
     paire: options.paire,
     timeframe: tfHTF,
     parametresSMC,
+    spreadPips: options.spreadPips,
+    commissionPips: options.commissionPips,
   });
 
   const resultats: ResultatVarianteTournoi[] = [
@@ -1521,6 +1648,7 @@ export function executerTournoiVariantesFractales(
       maxDrawdownPourcentage: rapportHTFPur.maxDrawdownPourcentage,
       pnlNetPourcentage: rapportHTFPur.pnlNetPourcentage,
       pnlNetMontant: rapportHTFPur.pnlNetMontant,
+      coutMoyenFraisEnR: rapportHTFPur.coutMoyenFraisEnR,
     },
   ];
 
@@ -1605,6 +1733,7 @@ export function executerTournoiVariantesFractales(
       maxDrawdownPourcentage: rapport.maxDrawdownPourcentage,
       pnlNetPourcentage: rapport.pnlNetPourcentage,
       pnlNetMontant: rapport.pnlNetMontant,
+      coutMoyenFraisEnR: rapport.coutMoyenFraisEnR,
     });
   }
 
@@ -1648,6 +1777,8 @@ export function calculerTimelineVisuelleBotSMC(
     timeframe?: string;
     donneesM1?: Bougie[];
     modeFractal?: OptionsModeFractalHTFVersLTF;
+    spreadPips?: number;
+    commissionPips?: number;
   } = {}
 ): {
   rapport: RapportPerformance;

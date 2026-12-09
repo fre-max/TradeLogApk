@@ -36,6 +36,14 @@ export interface SessionBacktestBot {
   trades: TradeBotSimule[];
   courbeEquity: Array<{ date: string; capital: number }>;
   analyticsOrderBlocks?: StatistiquesOrderBlocksFractal;
+  fraisTotalPips?: number;
+  totalFraisMontant?: number;
+  coutMoyenFraisEnR?: number;
+  stopLossMedianPips?: number;
+  esperanceBruteR?: number;
+  esperanceNetteR?: number;
+  niveauAlerteFrais?: 'OK' | 'ATTENTION' | 'DANGER';
+  messageAlerteFrais?: string;
 }
 
 interface BotJournalState {
@@ -105,6 +113,14 @@ export const useBotJournalStore = create<BotJournalState>()(
           trades: rapport.trades,
           courbeEquity: rapport.courbeEquity,
           analyticsOrderBlocks: rapport.analyticsOrderBlocks,
+          fraisTotalPips: rapport.fraisTotalPips,
+          totalFraisMontant: rapport.totalFraisMontant,
+          coutMoyenFraisEnR: rapport.coutMoyenFraisEnR,
+          stopLossMedianPips: rapport.stopLossMedianPips,
+          esperanceBruteR: rapport.esperanceBruteR,
+          esperanceNetteR: rapport.esperanceNetteR,
+          niveauAlerteFrais: rapport.niveauAlerteFrais,
+          messageAlerteFrais: rapport.messageAlerteFrais,
         };
 
         set((state) => ({

@@ -185,6 +185,7 @@ export interface ResultatVarianteTournoi {
   maxDrawdownPourcentage: number;
   pnlNetPourcentage: number;
   pnlNetMontant: number;
+  coutMoyenFraisEnR?: number;
 }
 
 /**
@@ -206,6 +207,9 @@ export interface TradeBotSimule {
   pnlPourcentage: number;
   ratioRR: number;
   dureeBougies: number;
+  fraisMontant?: number;          // Coût des frais courtier (spread + commission) déduit en $
+  coutFraisEnR?: number;          // Coût réel des frais exprimé en fraction de R (ex: 0.14)
+  tailleStopLossPips?: number;    // Taille du Stop Loss de ce trade en pips
   commentaire?: string;
   metaFractal?: MetaTradeFractal;
 }
@@ -233,6 +237,14 @@ export interface RapportPerformance {
   profitFactor: number;
   maxDrawdownPourcentage: number;
   ratioRRMoyen: number;
+  fraisTotalPips?: number;        // Spread + commission appliqués à la simulation (en pips)
+  totalFraisMontant?: number;     // Somme totale des frais courtier déduits ($)
+  coutMoyenFraisEnR?: number;     // Coût moyen des frais par trade en R (ex: 0.14 en M15 vs 0.02 en H4)
+  stopLossMedianPips?: number;    // Stop Loss médian des trades en pips
+  esperanceBruteR?: number;       // Espérance moyenne en R avant frais
+  esperanceNetteR?: number;       // Espérance moyenne en R après frais
+  niveauAlerteFrais?: 'OK' | 'ATTENTION' | 'DANGER';
+  messageAlerteFrais?: string;
   courbeEquity: Array<{
     date: string;
     capital: number;

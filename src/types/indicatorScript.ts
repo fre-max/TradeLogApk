@@ -81,6 +81,8 @@ export interface IndicatorContext {
   bougies: Bougie[];
   // Unité de temps actuelle (ex: 'M1', 'M5', 'H1', 'H4')
   timeframe?: string;
+  // Symbole de la paire active (ex: 'EURUSD', 'GBPUSD', 'AUDJPY')
+  paire?: string;
   // Données brutes M1 (optionnelles) pour le calcul Multi-Timeframe (MTF)
   donneesM1?: Bougie[];
   // Résultats des indicateurs précédemment évalués sur le graphique (pour binômes et interconnexions automatiques)

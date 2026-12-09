@@ -225,6 +225,8 @@ export const BacktestChart = React.forwardRef<
   const macroEvents = useBacktestStore((s) => s.macroEvents);
   const scriptsIndicateurs = useBacktestStore((s) => s.scriptsIndicateurs);
   const donneesM1 = useBacktestStore((s) => s.donneesM1);
+  const actif = useBacktestStore((s) => s.actif);
+  const paireCloud = useBacktestStore((s) => s.paireCloud);
   const chargerScriptsIndicateurs = useBacktestStore((s) => s.chargerScriptsIndicateurs);
   const toggleVisibiliteScript = useBacktestStore((s) => s.toggleVisibiliteScript);
   const retirerScriptDuGraphique = useBacktestStore((s) => s.retirerScriptDuGraphique);
@@ -267,12 +269,24 @@ export const BacktestChart = React.forwardRef<
 
     const resultats: Array<{ script: IndicatorScript; resultat: IndicatorExecutionResult }> = [];
 
+    const paireActive = actif && actif !== 'Aucun actif' ? actif : paireCloud || 'EURUSD';
+
     for (const script of scriptsTries) {
       if (script.visibleSurGraphique) {
         try {
+          // Bot 1 (Macro H4/H1) et Bot 2 (Connors D1 + SMC H4) sont très rapides (<3ms) et ont besoin d'~1.5 an d'historique
+          const estBotPortefeuille =
+            script.id === 'script-bot1-macro-fractal' ||
+            script.id === 'script-bot2-portefeuille-prix';
+          const fenetreMaxBot = script.id === 'script-bot1-macro-fractal' ? 8000 : 2500;
+          const bougiesPourScript = estBotPortefeuille
+            ? donneesCompletes.slice(Math.max(0, indexCourant - fenetreMaxBot + 1), indexCourant + 1)
+            : bougiesVisibles;
+
           const res = evaluerIndicateurScript(script.code, {
-            bougies: bougiesVisibles,
+            bougies: bougiesPourScript,
             timeframe: timeframe,
+            paire: paireActive,
             donneesM1: donneesM1,
             resultatsPrecedents: resultats,
             scriptsActifs: scripts.filter((s) => s.visibleSurGraphique),
@@ -288,7 +302,7 @@ export const BacktestChart = React.forwardRef<
     }
 
     return resultats;
-  }, [donneesCompletes, indexCourant, scriptsIndicateurs, timeframe, donneesM1]);
+  }, [donneesCompletes, indexCourant, scriptsIndicateurs, timeframe, donneesM1, actif, paireCloud]);
 
   // Référence mutable pour éviter le stale closure du scroll handler
   const scrollRef = useRef(onScrollToLeft);
