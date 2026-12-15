@@ -139,6 +139,31 @@ export function BotBacktestWorkspace() {
   const [bot1DureeMaxG1, setBot1DureeMaxG1] = useState<number>(20);
   const [bot1DureeMaxG2, setBot1DureeMaxG2] = useState<number>(10);
   const [bot1ModeMM, setBot1ModeMM] = useState<ModeMoneyManagementBot1>('DRAWDOWN_SCALING');
+  const [bot1VersionPreset, setBot1VersionPreset] = useState<'v2.2' | 'v2.3' | 'v2.4'>('v2.4');
+
+  // Applique en 1 clic les réglages exacts d'une version historique validée de Bot 1
+  const appliquerPresetVersionBot1 = (version: 'v2.2' | 'v2.3' | 'v2.4') => {
+    setBot1VersionPreset(version);
+    setBot1FiltreBosD1('EXCLURE_ALIGNE_BOS2_PLUS');
+    setBot1ModeGroupe1('MICRO_RETEST_25_TP25R');
+    setBot1ModeGroupe2('FRACTIONNE_50_OB');
+    if (version === 'v2.2') {
+      setBot1FiltreAutorouteFvg('DESACTIVE');
+      setBot1FiltreMaturiteLtf('DESACTIVE');
+      setBot1ModeMM('FIXE');
+      addToast('⏪ Bot 1 v2.2 Baseline chargé (BOS D1 seul, Risque fixe).', 'info');
+    } else if (version === 'v2.3') {
+      setBot1FiltreAutorouteFvg('MAX_1_FVG');
+      setBot1FiltreMaturiteLtf('DESACTIVE');
+      setBot1ModeMM('FIXE');
+      addToast('🛣️ Bot 1 v2.3 chargé (+ Autoroute <= 1 FVG, Risque fixe).', 'info');
+    } else {
+      setBot1FiltreAutorouteFvg('MAX_1_FVG');
+      setBot1FiltreMaturiteLtf('WYCKOFF_MICRO_W_H1');
+      setBot1ModeMM('DRAWDOWN_SCALING');
+      addToast('🏆 Bot 1 v2.4 chargé (+ Wyckoff Micro-W H1 + Drawdown Scaling).', 'success');
+    }
+  };
 
   // Réglages simples de Bot 2 — Portefeuille Prix Décorrélé
   const [bot2ActiverConnors, setBot2ActiverConnors] = useState<boolean>(true);
@@ -890,11 +915,33 @@ export function BotBacktestWorkspace() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-emerald-500/20">
               <div>
                 <span className="text-xs font-bold text-emerald-300">
-                  🤖 Bot 1 v2.0 — Architecture Modulaire en Sections (Groupe 1 Majeures USD · Groupe 2 VIX JPY)
+                  🤖 Bot 1 ({bot1VersionPreset}) — Architecture Modulaire en Sections (Groupe 1 Majeures USD · Groupe 2 VIX JPY)
                 </span>
                 <p className="text-[11px] text-txt3 mt-0.5">
                   Chaque étape a un rôle clair : 1) Biais directionnel haut WR ➔ 2) Entrée LTF & R:R optimisé ➔ 3) Gestion Pendant la Guerre.
                 </p>
+                <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-txt3 mr-1">
+                    Versions :
+                  </span>
+                  {(['v2.2', 'v2.3', 'v2.4'] as const).map((ver) => (
+                    <button
+                      key={ver}
+                      type="button"
+                      onClick={() => appliquerPresetVersionBot1(ver)}
+                      className={cn(
+                        'px-2 py-0.5 rounded-md text-[11px] font-semibold border transition-all cursor-pointer',
+                        bot1VersionPreset === ver
+                          ? 'bg-emerald-500/20 border-emerald-400 text-emerald-200'
+                          : 'bg-surface border-border text-txt3 hover:text-txt'
+                      )}
+                    >
+                      {ver === 'v2.2' && 'v2.2 Baseline'}
+                      {ver === 'v2.3' && 'v2.3 + Autoroute FVG'}
+                      {ver === 'v2.4' && '🏆 v2.4 + Micro-W & DD Scaling'}
+                    </button>
+                  ))}
+                </div>
               </div>
               <button
                 type="button"

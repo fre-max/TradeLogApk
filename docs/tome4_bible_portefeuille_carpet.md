@@ -54,8 +54,13 @@ flowchart LR
 ```
 
 > [!WARNING]
-> **2 Conditions Impératives pour que le Carpet Fractal fonctionne :**
-> 1. La stratégie LTF doit être **déjà rentable ou neutre sur son TP1** (après spreads réels : attention aux spreads nocturnes/rollover `17h EST` sur les SL `< 15 pips`).
+> **La Loi du MAE (*Maximum Adverse Excursion*) — Condition n°1 du Carpet Fractal :**
+> Un haut Win-Rate HTF ne suffit **pas** pour descendre en LTF (`M5 / M15 / H1`). Il faut un **faible MAE** (le recul maximal contre l'entrée avant d'aller au TP) :
+> - **Haut WR + Fort MAE** *(ex. retournement Macro D1 qui respire de `50–80 pips` avant de partir)* ➔ les petits SL LTF sautent avant le départ (`PF <= 1.10`). Ce profil fonctionne en **H4** (`Bot 1 v2.4`, `G/DD 7.57`).
+> - **Haut WR + Faible MAE** *(positions qui partent en **sprint direct** sans revenir au point d'entrée)* ➔ **profil idéal pour le Carpet Fractal LTF**, car les reliquats `10–15 %` au Break-Even ne se font pas sortir et filent vers le Grand TP HTF.
+>
+> **Autres conditions :**
+> 1. La stratégie LTF doit être **déjà rentable ou neutre sur son TP1** (après spreads réels, notamment hors rollover `17h EST`).
 > 2. Le **coût d'opportunité** des `10 %` qui reviennent au Break-Even doit être inférieur aux gains cumulés des *Runners* qui atteignent le TP HTF (toujours vérifier en backtest CAL + OOS selon le Tome 1).
 
 ---
