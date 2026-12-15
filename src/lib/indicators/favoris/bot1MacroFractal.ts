@@ -49,14 +49,34 @@ export type ModeEntreeGroupe2 =
   | 'BOS_H1_APRES_H4'
   | 'MINI_BOS_H4'
   | 'D1_DIRECT';
+export type FiltreStructureBosD1 =
+  | 'DESACTIVE'
+  | 'EXCLURE_ALIGNE_BOS2_PLUS'
+  | 'SNIPER_CONTRE_BOS2_PLUS';
+export type FiltreAutorouteFvg = 'DESACTIVE' | 'MAX_1_FVG' | 'STRICT_0_FVG';
+export type FiltreMaturiteLtf =
+  | 'DESACTIVE'
+  | 'WYCKOFF_MICRO_W_H1'
+  | 'HYBRIDE_OVERMITIGATION_50';
+export type ModeMoneyManagementBot1 =
+  | 'FIXE'
+  | 'DRAWDOWN_SCALING'
+  | 'REDUCTION_APRES_PERTES';
 export type MoteurMacroTag = 'US2Y_FADE' | 'VIX_PANIC' | 'EURUS_2Y';
 export type GroupeBot1 = 'GROUPE_1' | 'GROUPE_2';
+
+export interface EtatStructureBosD1 {
+  tendance: 1 | -1 | 0; // +1 haussier, -1 baissier, 0 non initialisé
+  rangBos: number;      // 0 = CHoCH (retournement), 1 = 1er BOS, 2 = 2e BOS, 3+ = 3e+ BOS
+}
 
 export interface ParametresBot1MacroFractal {
   paireSymbole?: string;
   chartTimeframe?: string;
   // Optionnel : bougies H1 exactes (fournies automatiquement par Studio Bot quand M1 est disponible)
   bougiesH1Optionnelles?: Bougie[];
+  // Optionnel : bougies M1 brutes (fournies par le Replay quand le graphique est en H4/D1 pour reconstruire le H1 local)
+  donneesM1Optionnelles?: Bougie[];
 
   // 🧭 SECTION 1 — Détermination du Biais (Étage 1 Macro)
   activerUS2YFade?: boolean;
@@ -65,6 +85,8 @@ export interface ParametresBot1MacroFractal {
   seuilChocUS2YBps?: number;          // Défaut : 10 bps (= 0.10 %)
   seuilChocVIXPct?: number;           // Défaut : 20 %
   seuilEcartEurUsBps?: number;        // Défaut : 12 bps (= 0.12 %)
+  filtreStructureBosD1?: FiltreStructureBosD1; // Défaut validé : 'EXCLURE_ALIGNE_BOS2_PLUS'
+  profondeurPivotD1?: number;         // Profondeur fractale D1 (défaut : 3 jours, plateau 2..5)
 
   // 🎯 SECTION 2 — Raffinage d'Entrée & Réduction du SL (Étage 2)
   modeEtage2?: ModeEtage2Bot1;        // Rétro-compatibilité
@@ -72,6 +94,12 @@ export interface ParametresBot1MacroFractal {
   modeEntreeGroupe2?: ModeEntreeGroupe2; // Défaut : 'FRACTIONNE_50_OB'
   fenetreRechercheJours?: number;     // Fenêtre Étage 2 Groupe 1 (défaut validé : 5 jours)
   fenetreRechercheVixJours?: number;  // Fenêtre Étage 2 Groupe 2 VIX (défaut validé : 1 jour = 24h)
+  filtreAutorouteFvg?: FiltreAutorouteFvg; // Filtre obstacles FVG couloir (défaut 'DESACTIVE' pour rétro-compatibilité)
+  lookbackFvgH4?: number;             // Historique H4 inspecté pour les FVG obstacles (défaut : 100)
+  filtreMaturiteLtf?: FiltreMaturiteLtf; // Filtre de maturité sous le 1er BOS H4 (défaut 'DESACTIVE' en appel TS direct)
+  fenetreMicroWHeures?: number;       // Fenêtre H1 du Secondary Test Wyckoff (défaut : 16h, plateau 10..24h)
+  toleranceMicroWAtr?: number;        // Tolérance Higher-Low / Lower-High en multiple d'ATR H1 (défaut : 1.2)
+  seuilHybrideOvermitigationPct?: number; // Seuil % sur-chevauchement déclenchant l'exigence de maturité (défaut : 50)
 
   // ⚔️ SECTION 3 — Gestion Pendant la Guerre (Objectifs, Durées & Frais)
   rrCibleD1?: number;                 // Objectif Grand TP D1 en multiple de SL D1 (défaut : 2.0)
@@ -79,9 +107,12 @@ export interface ParametresBot1MacroFractal {
   dureeMaxTradeVixJours?: number;     // Sortie temps max Groupe 2 VIX (défaut validé : 10 jours)
   spreadFraisPips?: number;           // Spread courtier réaliste en pips (défaut : 1.0)
   commissionPips?: number;            // Commission optionnelle en pips (défaut : 0.0)
+  modeMoneyManagement?: ModeMoneyManagementBot1; // Modulation adaptative du risque (défaut : 'FIXE' en appel TS direct)
 
   // 📊 SECTION 4 — Rendu Visuel
   afficherZonesPositions?: boolean;
+  afficherZoneFusee?: boolean;        // Dessine dans chaque trade la zone temporelle (+ marge) où la fusée doit apparaître
+  margeZoneFuseePourcent?: number;    // Marge de tolérance en % sur la durée attendue de la fusée (défaut : 25 %)
   afficherSignauxMacro?: boolean;
   afficherBandeauStats?: boolean;
 }
@@ -108,6 +139,9 @@ export interface TradeDetailBot1 {
   resultatRNet: number;
   coutFraisEnR: number;
   tailleStopLossPips: number;
+  scoreOvermitigationPct?: number;    // Score (%) d'autoroute sur-chevauchée dans le couloir Entrée -> TP
+  nbObstaclesFvg?: number;            // Nombre de FVG opposés non comblés dans le couloir Entrée -> TP
+  maturiteLtfDetectee?: string;       // Signature de maturité validée sous le BOS H4 (ex: 'Micro-W H1')
   descriptionSignal: string;
 }
 
@@ -144,6 +178,7 @@ interface EntreeDetectee {
   stopLoss: number;
   takeProfit: number;
   modeEntreeUtilise: string;
+  idxBosH4Reference?: number;         // Indice causal de la bougie 1er Mini-BOS H4 ayant généré le setup
   // Optionnel pour le mode Fractionné (50 % Marché + 50 % Bord OB)
   estFractionneOB?: boolean;
   prixBordOB?: number;
@@ -241,6 +276,91 @@ function estimerPasTempsSecondes(bougies: Bougie[]): number {
 // ==============================================================================
 // 🧭 SECTION 1 — DÉTERMINATION DU BIAIS (ÉTAGE 1 MACRO — DIRECTION HAUT WIN-RATE)
 // ==============================================================================
+
+/**
+ * Calcule la structure SMC D1 strictement causale (aucun regard dans le futur) :
+ * un pivot situé au jour `k` n'est confirmé qu'à la clôture du jour `k + profondeurL`.
+ *
+ * Permet d'identifier si le signal macro arrive :
+ * - En début de tendance D1 (`rangBos = 0` CHoCH ou `1` = 1er BOS)
+ * - En fin de tendance D1 essoufflée (`rangBos >= 2` = 2e+ BOS)
+ *
+ * Exemple :
+ * const structure = calculerStructureBosD1Causale(bougiesD1, 3);
+ * console.log(structure[40]); // { tendance: 1, rangBos: 2 } -> 2e BOS haussier D1
+ */
+export function calculerStructureBosD1Causale(
+  bougiesD1: Bougie[],
+  profondeurL = 3
+): EtatStructureBosD1[] {
+  const n = bougiesD1.length;
+  const resultat: EtatStructureBosD1[] = new Array(n);
+  const L = Math.max(2, Math.min(5, Math.round(profondeurL)));
+
+  let dernierSwingHaut: { prix: number; casse: boolean } | null = null;
+  let dernierSwingBas: { prix: number; casse: boolean } | null = null;
+  let tendance: 1 | -1 | 0 = 0;
+  let rangBos = -1;
+
+  for (let i = 0; i < n; i++) {
+    // 1️⃣ Confirmation causale du pivot situé exactement L jours plus tôt (k = i - L)
+    const k = i - L;
+    if (k >= L) {
+      let estHaut = true;
+      let estBas = true;
+      const hautK = bougiesD1[k].high;
+      const basK = bougiesD1[k].low;
+
+      for (let j = k - L; j <= k + L; j++) {
+        if (j === k) continue;
+        if (bougiesD1[j].high > hautK) estHaut = false;
+        if (bougiesD1[j].low < basK) estBas = false;
+        if (!estHaut && !estBas) break;
+      }
+
+      if (estHaut) dernierSwingHaut = { prix: hautK, casse: false };
+      if (estBas) dernierSwingBas = { prix: basK, casse: false };
+    }
+
+    // 2️⃣ Détection de cassure en clôture sur le dernier swing confirmé non encore cassé
+    const cloture = bougiesD1[i].close;
+    const casseHaut = dernierSwingHaut !== null && !dernierSwingHaut.casse && cloture > dernierSwingHaut.prix;
+    const casseBas = dernierSwingBas !== null && !dernierSwingBas.casse && cloture < dernierSwingBas.prix;
+
+    if (casseHaut && !casseBas && dernierSwingHaut) {
+      dernierSwingHaut.casse = true;
+      if (tendance === 1) {
+        rangBos += 1; // Continuation : 1er BOS, 2e BOS, 3e+ BOS
+      } else {
+        tendance = 1;
+        rangBos = 0;  // Retournement : CHoCH D1
+      }
+    } else if (casseBas && !casseHaut && dernierSwingBas) {
+      dernierSwingBas.casse = true;
+      if (tendance === -1) {
+        rangBos += 1;
+      } else {
+        tendance = -1;
+        rangBos = 0;
+      }
+    }
+
+    resultat[i] = { tendance, rangBos };
+  }
+
+  return resultat;
+}
+
+/**
+ * Formate un libellé court et lisible décrivant le contexte structurel D1 du trade
+ * (ex: "Aligné BOS#1 D1" ou "Contre BOS#2 D1").
+ */
+function formaterContexteStructureD1(etat: EtatStructureBosD1, direction: 1 | -1): string {
+  if (etat.tendance === 0 || etat.rangBos < 0) return '';
+  const relation = etat.tendance === direction ? 'Aligné' : 'Contre';
+  const nomCassure = etat.rangBos === 0 ? 'CHoCH' : `BOS#${etat.rangBos}`;
+  return ` · ${relation} ${nomCassure} D1`;
+}
 
 /**
  * Détermine le biais directionnel journalier à partir des données macro officielles (zéro fuite du futur).
@@ -343,6 +463,309 @@ function determinerBiaisMacroJour(
 // ==============================================================================
 // 🎯 SECTION 2 — RAFFINAGE D'ENTRÉE & RÉDUCTION DU SL (ÉTAGE 2)
 // ==============================================================================
+
+/**
+ * Compte les FVG (imbalances) opposés non comblés dans le couloir [prixEntree -> prixTP].
+ * Chaque FVG opposé non comblé agit comme un frein de liquidité entre l'entrée et le TP
+ * (validé sur 26 ans : <= 1 obstacle augmente le Win-Rate et le PF sur 6/6 paires en OOS).
+ *
+ * Exemple :
+ * const nbObs = compterObstaclesFvgCouloir(bougiesH4, 150, true, 1.0800, 1.0920, 100);
+ */
+export function compterObstaclesFvgCouloir(
+  bougiesH4: Bougie[],
+  idxFin: number,
+  estAchat: boolean,
+  prixEntree: number,
+  prixTP: number,
+  lookback = 100
+): number {
+  const bas = Math.min(prixEntree, prixTP);
+  const haut = Math.max(prixEntree, prixTP);
+  const fin = Math.min(bougiesH4.length - 1, idxFin);
+  const debut = Math.max(2, fin - lookback);
+  let obstacles = 0;
+
+  // 1️⃣ Parcours causal jusqu'à idxFin pour ne jamais regarder le futur
+  for (let i = debut; i <= fin; i++) {
+    const b0 = bougiesH4[i - 2];
+    const b2 = bougiesH4[i];
+
+    if (estAchat && b2.high < b0.low) {
+      // Pour un achat, un FVG baissier (vendeur) sur la route est un obstacle potentiel
+      const fvgHaut = b0.low;
+      const fvgBas = b2.high;
+      if (fvgHaut > bas && fvgBas < haut) {
+        let estComble = false;
+        for (let k = i + 1; k <= fin; k++) {
+          if (bougiesH4[k].high >= fvgHaut) {
+            estComble = true;
+            break;
+          }
+        }
+        if (!estComble) obstacles++;
+      }
+    } else if (!estAchat && b2.low > b0.high) {
+      // Pour une vente, un FVG haussier (acheteur) sur la route est un obstacle potentiel
+      const fvgBas = b0.high;
+      const fvgHaut = b2.low;
+      if (fvgHaut > bas && fvgBas < haut) {
+        let estComble = false;
+        for (let k = i + 1; k <= fin; k++) {
+          if (bougiesH4[k].low <= fvgBas) {
+            estComble = true;
+            break;
+          }
+        }
+        if (!estComble) obstacles++;
+      }
+    }
+  }
+
+  return obstacles;
+}
+
+/**
+ * Calcule le score d'Overmitigation (%) dans le couloir [prixEntree -> prixTP].
+ * Découpe le couloir en 16 paliers et mesure la proportion de paliers déjà
+ * traversés au moins 3 fois (corps = 1.0, mèche = 0.25) sur les `fenetre` bougies H4.
+ * Plus ce score est élevé (>= 60 %), plus le sprint vers le TP est rapide.
+ *
+ * Exemple :
+ * const score = calculerScoreOvermitigationCouloir(bougiesH4, 150, 1.0800, 1.0920, 30);
+ */
+export function calculerScoreOvermitigationCouloir(
+  bougiesH4: Bougie[],
+  idxFin: number,
+  prixEntree: number,
+  prixTP: number,
+  fenetre = 30
+): number {
+  const bas = Math.min(prixEntree, prixTP);
+  const haut = Math.max(prixEntree, prixTP);
+  const amplitude = haut - bas;
+  if (amplitude <= 1e-6 || bougiesH4.length === 0) return 0;
+
+  const fin = Math.min(bougiesH4.length - 1, Math.max(0, idxFin));
+  const debut = Math.max(0, fin - fenetre);
+  const NB_PALIERS = 16;
+  const pas = amplitude / NB_PALIERS;
+  let paliersSurChevauches = 0;
+
+  // 1️⃣ Évalue le trafic réel sur chacun des 16 paliers du couloir
+  for (let p = 0; p < NB_PALIERS; p++) {
+    const niveau = bas + (p + 0.5) * pas;
+    let poids = 0;
+    for (let k = debut; k <= fin; k++) {
+      const b = bougiesH4[k];
+      if (niveau < b.low || niveau > b.high) continue;
+      const corpsBas = Math.min(b.open, b.close);
+      const corpsHaut = Math.max(b.open, b.close);
+      poids += niveau >= corpsBas && niveau <= corpsHaut ? 1.0 : 0.25;
+      if (poids >= 3.0) break;
+    }
+    if (poids >= 3.0) paliersSurChevauches++;
+  }
+
+  return Math.round((paliersSurChevauches / NB_PALIERS) * 100);
+}
+
+/**
+ * Vérifie de manière 100 % causale si un Secondary Test Wyckoff (« Micro-W H1 » en achat,
+ * « Micro-M H1 » en vente) s'est formé juste avant la clôture `idxClotureH1` :
+ * 1. Premier extrême (Creux 1 ou Sommet 1) dans `[idxClotureH1 - fenetre .. idxClotureH1 - 6]`.
+ * 2. Second extrême (Creux 2 > Creux 1 en achat, Sommet 2 < Sommet 1 en vente) à portée d'ATR H1.
+ * 3. Clôture de confirmation qui casse l'extrême de la bougie du 2e test.
+ *
+ * Validé sur 26 ans (`CAL 2000–2018` + `OOS 2019–2025`) : filtre les faux départs en V sous le 1er BOS H4
+ * et monte le Win-Rate à 38.4 % (PF 1.50) avec Autoroute <= 1 FVG.
+ *
+ * Exemple :
+ * const estMature = verifierMaturiteWyckoffMicroWH1(bougiesH1, atrH1, 120, true, 16, 1.2);
+ */
+export function verifierMaturiteWyckoffMicroWH1(
+  bougiesH1: Bougie[],
+  atrH1: number[],
+  idxClotureH1: number,
+  estAchat: boolean,
+  fenetreHeures = 16,
+  toleranceAtr = 1.2
+): boolean {
+  // 1️⃣ Vérifications de bornes pour garantir l'absence de lecture hors tableau
+  if (!bougiesH1 || idxClotureH1 < 8 || idxClotureH1 >= bougiesH1.length) {
+    return false;
+  }
+
+  const fen = Math.max(8, Math.min(idxClotureH1, Math.round(fenetreHeures)));
+  const debutRecherche = idxClotureH1 - fen;
+  const finPremierExtreme = idxClotureH1 - 6;
+  if (finPremierExtreme < debutRecherche) return false;
+
+  // 2️⃣ Recherche du 1er extrême (SSL en achat, BSL en vente)
+  let extr1 = estAchat ? Infinity : -Infinity;
+  let idx1 = -1;
+  for (let j = debutRecherche; j <= finPremierExtreme; j++) {
+    const val = estAchat ? bougiesH1[j].low : bougiesH1[j].high;
+    if (estAchat ? val < extr1 : val > extr1) {
+      extr1 = val;
+      idx1 = j;
+    }
+  }
+  if (idx1 < 0) return false;
+
+  // 3️⃣ Recherche du 2e extrême (Secondary Test) au moins 2h après le 1er
+  let extr2 = estAchat ? Infinity : -Infinity;
+  let idx2 = -1;
+  for (let j = idx1 + 2; j <= idxClotureH1 - 1; j++) {
+    const val = estAchat ? bougiesH1[j].low : bougiesH1[j].high;
+    if (estAchat ? val < extr2 : val > extr2) {
+      extr2 = val;
+      idx2 = j;
+    }
+  }
+  if (idx2 <= idx1) return false;
+
+  // 4️⃣ Vérification Higher-Low (achat) ou Lower-High (vente) dans la tolérance ATR
+  const atrRef = Math.max(1e-6, atrH1[idxClotureH1] || 0);
+  const estSecondTestValide = estAchat
+    ? extr2 > extr1 && extr2 <= extr1 + toleranceAtr * atrRef
+    : extr2 < extr1 && extr2 >= extr1 - toleranceAtr * atrRef;
+  if (!estSecondTestValide) return false;
+
+  // 5️⃣ Validation finale : cassure en clôture de la borne de la bougie du 2e test
+  const bougieCloture = bougiesH1[idxClotureH1];
+  return estAchat
+    ? bougieCloture.close > bougiesH1[idx2].high
+    : bougieCloture.close < bougiesH1[idx2].low;
+}
+
+/**
+ * Fallback H4 quand ni M1 ni H1 ne sont fournis au moteur : adapte causalement
+ * la recherche de Secondary Test (Micro-W / Micro-M) directement sur les bougies H4.
+ */
+function verifierMaturiteSecondaryTestFallbackH4(
+  serieH4: Bougie[],
+  atrH4: number[],
+  idxBosH4: number,
+  estAchat: boolean,
+  fenetreHeures: number,
+  toleranceAtr: number
+): boolean {
+  const fenH4 = Math.max(5, Math.min(idxBosH4, Math.round(fenetreHeures / 2)));
+  const debut = idxBosH4 - fenH4;
+  const finPremier = idxBosH4 - 2;
+  if (idxBosH4 < 5 || finPremier < debut) return false;
+
+  let extr1 = estAchat ? Infinity : -Infinity;
+  let idx1 = -1;
+  for (let j = debut; j <= finPremier; j++) {
+    const val = estAchat ? serieH4[j].low : serieH4[j].high;
+    if (estAchat ? val < extr1 : val > extr1) {
+      extr1 = val;
+      idx1 = j;
+    }
+  }
+  if (idx1 < 0) return false;
+
+  let extr2 = estAchat ? Infinity : -Infinity;
+  let idx2 = -1;
+  for (let j = idx1 + 1; j <= idxBosH4 - 1; j++) {
+    const val = estAchat ? serieH4[j].low : serieH4[j].high;
+    if (estAchat ? val < extr2 : val > extr2) {
+      extr2 = val;
+      idx2 = j;
+    }
+  }
+  if (idx2 <= idx1) return false;
+
+  const atrRef = Math.max(1e-6, atrH4[idxBosH4] || 0);
+  const testValide = estAchat
+    ? extr2 > extr1 && extr2 <= extr1 + toleranceAtr * atrRef
+    : extr2 < extr1 && extr2 >= extr1 - toleranceAtr * atrRef;
+  if (!testValide) return false;
+
+  return estAchat
+    ? serieH4[idxBosH4].close > serieH4[idx2].high
+    : serieH4[idxBosH4].close < serieH4[idx2].low;
+}
+
+/**
+ * Détecte une absorption Wyckoff en H1 (au moins 3 bougies adverses dont l'amplitude
+ * rétrécit, suivies d'une bougie englobante dans le sens du trade).
+ * Utilisée par le mode Hybride Overmitigation >= 50 %.
+ */
+function verifierAbsorptionWyckoffH1(
+  bougiesH1: Bougie[],
+  idxClotureH1: number,
+  estAchat: boolean
+): boolean {
+  if (idxClotureH1 < 7 || idxClotureH1 >= bougiesH1.length) return false;
+
+  let nbAdverses = 0;
+  let rangeDebut = 0;
+  let rangeFin = 0;
+
+  for (let j = idxClotureH1 - 6; j <= idxClotureH1 - 1; j++) {
+    const b = bougiesH1[j];
+    const estAdverse = estAchat ? b.close < b.open : b.close > b.open;
+    if (estAdverse) {
+      nbAdverses++;
+      const range = b.high - b.low;
+      if (nbAdverses === 1) rangeDebut = range;
+      rangeFin = range;
+    }
+  }
+
+  const derniere = bougiesH1[idxClotureH1];
+  const precedente = bougiesH1[idxClotureH1 - 1];
+  const estEnglobante = estAchat
+    ? derniere.close > derniere.open && derniere.close > precedente.high
+    : derniere.close < derniere.open && derniere.close < precedente.low;
+
+  return nbAdverses >= 3 && rangeFin < rangeDebut && estEnglobante;
+}
+
+/**
+ * Vérifie si la bougie du BOS H4 rebondit sur une bougie opposée alliée (Tremplin OB H4)
+ * survenue dans les `lookback` dernières bougies H4.
+ */
+function verifierTremplinObAllieH4(
+  serieH4: Bougie[],
+  idxBosH4: number,
+  estAchat: boolean,
+  lookback = 12
+): boolean {
+  if (idxBosH4 < 2 || idxBosH4 >= serieH4.length) return false;
+  const bougieBos = serieH4[idxBosH4];
+  const debut = Math.max(0, idxBosH4 - lookback);
+
+  for (let j = debut; j < idxBosH4 - 1; j++) {
+    const b = serieH4[j];
+    if (estAchat && b.close < b.open && bougieBos.low <= b.high && bougieBos.low >= b.low * 0.999) {
+      return true;
+    }
+    if (!estAchat && b.close > b.open && bougieBos.high >= b.low && bougieBos.high <= b.high * 1.001) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Extrait causalement une tranche M1 locale (`nbHeures` avant `tFinCausalSec`, sans inclure
+ * les bougies >= `tFinCausalSec`) et l'agrège en H1 pour évaluer Micro-W H1 sans surcoût mémoire.
+ */
+function extraireSerieH1LocaleDepuisM1(
+  donneesM1: Bougie[],
+  tFinCausalSec: number,
+  nbHeures = 48
+): Bougie[] {
+  const tDebutSec = tFinCausalSec - nbHeures * 3600;
+  const idxDebut = trouverIndexParTemps(donneesM1, tDebutSec);
+  const idxFinExclu = trouverIndexParTemps(donneesM1, tFinCausalSec);
+  if (idxFinExclu - idxDebut < 60) return [];
+  return agregerBougies(donneesM1.slice(idxDebut, idxFinExclu), '1h');
+}
 
 /**
  * Détecte la 1re cassure Mini-BOS (clôture au-delà des `nbLookback` bougies précédentes)
@@ -487,6 +910,7 @@ function rechercherEntreeGroupe1(params: {
       stopLoss: bosH4.stopLoss,
       takeProfit: tpD1,
       modeEntreeUtilise: 'Mini-BOS H4',
+      idxBosH4Reference: bosH4.idxBos,
     };
   }
 
@@ -525,6 +949,7 @@ function rechercherEntreeGroupe1(params: {
     stopLoss: bosH4.stopLoss,
     takeProfit: tp25R,
     modeEntreeUtilise: 'Micro-Retest 25% + TP 2.5R',
+    idxBosH4Reference: bosH4.idxBos,
   };
 }
 
@@ -593,6 +1018,7 @@ function rechercherEntreeGroupe2(params: {
       stopLoss: bosH4.stopLoss,
       takeProfit: tpD1,
       modeEntreeUtilise: 'Mini-BOS H4 (24h)',
+      idxBosH4Reference: bosH4.idxBos,
     };
   }
 
@@ -618,6 +1044,7 @@ function rechercherEntreeGroupe2(params: {
       stopLoss: bosH1.stopLoss,
       takeProfit: tpD1,
       modeEntreeUtilise: 'BOS H1 après H4',
+      idxBosH4Reference: bosH4.idxBos,
     };
   }
 
@@ -633,6 +1060,7 @@ function rechercherEntreeGroupe2(params: {
     stopLoss: bosH4.stopLoss,
     takeProfit: tpD1,
     modeEntreeUtilise: '50% Marché + 50% Bord OB',
+    idxBosH4Reference: bosH4.idxBos,
     estFractionneOB: true,
     prixBordOB: bordOB,
     maxAttenteOBSecondes: 16 * 3600,
@@ -900,13 +1328,16 @@ export function calculerBot1MacroFractal(
   // 1️⃣ Lecture propre des paramètres par section
   const pairePropre = (parametres.paireSymbole || 'EURUSD').toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-  // Section 1 : Biais Macro
+  // Section 1 : Biais Macro + Filtre Structure BOS D1
   const activerUS2YFade = parametres.activerUS2YFade !== false;
   const activerVIXPanique = parametres.activerVIXPanique !== false;
   const activerEcartEurUs2Y = parametres.activerEcartEurUs2Y !== false;
   const seuilUs2y = Math.max(2, Number(parametres.seuilChocUS2YBps ?? 10)) / 100;
   const seuilVix = Math.max(5, Number(parametres.seuilChocVIXPct ?? 20)) / 100;
   const seuilEurUs = Math.max(4, Number(parametres.seuilEcartEurUsBps ?? 12)) / 100;
+  const filtreStructureBosD1: FiltreStructureBosD1 =
+    parametres.filtreStructureBosD1 ?? 'EXCLURE_ALIGNE_BOS2_PLUS';
+  const profondeurPivotD1 = Math.max(2, Math.min(5, Math.round(Number(parametres.profondeurPivotD1 ?? 3))));
 
   // Section 2 : Raffinage d'Entrée & Réduction du SL
   const modeEntreeGroupe1: ModeEntreeGroupe1 =
@@ -917,6 +1348,15 @@ export function calculerBot1MacroFractal(
     (parametres.modeEtage2 === 'D1_DIRECT' ? 'D1_DIRECT' : 'FRACTIONNE_50_OB');
   const fenetreRechercheJours = Math.max(1, Math.round(Number(parametres.fenetreRechercheJours ?? 5)));
   const fenetreRechercheVixJours = Math.max(1, Math.round(Number(parametres.fenetreRechercheVixJours ?? 1)));
+  const filtreAutorouteFvg: FiltreAutorouteFvg = parametres.filtreAutorouteFvg ?? 'DESACTIVE';
+  const lookbackFvgH4 = Math.max(20, Math.min(250, Math.round(Number(parametres.lookbackFvgH4 ?? 100))));
+  const filtreMaturiteLtf: FiltreMaturiteLtf = parametres.filtreMaturiteLtf ?? 'DESACTIVE';
+  const fenetreMicroWHeures = Math.max(10, Math.min(24, Math.round(Number(parametres.fenetreMicroWHeures ?? 16))));
+  const toleranceMicroWAtr = Math.max(0.5, Math.min(5.0, Number(parametres.toleranceMicroWAtr ?? 1.2)));
+  const seuilHybrideOvermitigationPct = Math.max(
+    30,
+    Math.min(80, Math.round(Number(parametres.seuilHybrideOvermitigationPct ?? 50)))
+  );
 
   // Section 3 : Pendant la Guerre
   const rrCibleD1 = Math.max(0.5, Number(parametres.rrCibleD1 ?? 2.0));
@@ -927,6 +1367,8 @@ export function calculerBot1MacroFractal(
 
   // Section 4 : Visuel
   const afficherZonesPositions = parametres.afficherZonesPositions !== false;
+  const afficherZoneFusee = parametres.afficherZoneFusee !== false;
+  const margeZoneFuseePourcent = Math.max(0, Math.min(100, Number(parametres.margeZoneFuseePourcent ?? 25)));
   const afficherSignauxMacro = parametres.afficherSignauxMacro !== false;
   const afficherBandeauStats = parametres.afficherBandeauStats !== false;
 
@@ -945,8 +1387,25 @@ export function calculerBot1MacroFractal(
   }
 
   const atrD1 = calculerATR14(bougiesD1);
+  const structureBosD1 = calculerStructureBosD1Causale(bougiesD1, profondeurPivotD1);
   const atrH4 = calculerATR14(serieH4);
   const atrFine = serieFine === serieH4 ? atrH4 : calculerATR14(serieFine);
+
+  // Série H1 disponible d'emblée pour évaluer la maturité LTF sans reconstruction inutile
+  const tMaxVisibleSec = convertirTempsEnSecondes(bougies[bougies.length - 1].time) + pasChartSec;
+  let serieH1Globale: Bougie[] | null = null;
+  if (parametres.bougiesH1Optionnelles && parametres.bougiesH1Optionnelles.length >= 30) {
+    serieH1Globale = parametres.bougiesH1Optionnelles;
+  } else if (pasChartSec >= 3000 && pasChartSec <= 4000) {
+    serieH1Globale = bougies;
+  } else if (pasChartSec < 3000) {
+    serieH1Globale = agregerBougies(bougies, '1h');
+  }
+  const atrH1Globale = serieH1Globale
+    ? serieH1Globale === serieFine
+      ? atrFine
+      : calculerATR14(serieH1Globale)
+    : null;
 
   // Index rapide : dateYmd -> timestamp d'ouverture de la journée sur la série H4
   const tOuvertureParJour = new Map<string, { tSec: number; open: number; low: number; high: number; time: number | string }>();
@@ -974,7 +1433,7 @@ export function calculerBot1MacroFractal(
     const atrJour = atrD1[d];
     if (atrJour <= 1e-6) continue;
 
-    // 🧭 SECTION 1 : Détermination du Biais Macro
+    // 🧭 SECTION 1 : Détermination du Biais Macro + Filtre Structure BOS D1
     const biais = determinerBiaisMacroJour(pairePropre, jourSignal.dateYmd, {
       activerUS2YFade,
       activerVIXPanique,
@@ -984,6 +1443,23 @@ export function calculerBot1MacroFractal(
       seuilEurUs,
     });
     if (!biais || biais.macroDate === derniereMacroDateUtilisee) continue;
+
+    // Filtre structurel D1 validé sur 26 ans (CAL + OOS, plateau L=2..5, 6/6 paires OOS)
+    const etatD1 = structureBosD1[d];
+    const estAligneD1 = etatD1.tendance !== 0 && etatD1.tendance === biais.direction;
+    const estContreD1 = etatD1.tendance !== 0 && etatD1.tendance !== biais.direction;
+
+    if (filtreStructureBosD1 === 'EXCLURE_ALIGNE_BOS2_PLUS' && estAligneD1 && etatD1.rangBos >= 2) {
+      // Évite les entrées tardives dans le sens d'une tendance D1 déjà à son 2e BOS ou plus
+      continue;
+    }
+    if (filtreStructureBosD1 === 'SNIPER_CONTRE_BOS2_PLUS' && !(estContreD1 && etatD1.rangBos >= 2)) {
+      // Mode Sniper : uniquement les retournements macro contre une tendance D1 essoufflée (2e+ BOS)
+      continue;
+    }
+
+    const etiquetteD1 = formaterContexteStructureD1(etatD1, biais.direction);
+    const descriptionComplete = `${biais.description}${etiquetteD1}`;
 
     const infoLendemain = tOuvertureParJour.get(jourLendemain.dateYmd);
     if (!infoLendemain || infoLendemain.tSec <= dernierTempsSortieSec) continue;
@@ -1000,7 +1476,7 @@ export function calculerBot1MacroFractal(
         id: `bot1-biais-${d}-${biais.moteur}`,
         prix: estAchat ? infoLendemain.low : infoLendemain.high,
         date: infoLendemain.time,
-        texte: `${estAchat ? '▲' : '▼'} ${biais.description}`,
+        texte: `${estAchat ? '▲' : '▼'} ${descriptionComplete}`,
         couleur: '#FFFFFF',
         couleurFond: estAchat ? '#059669' : '#DC2626',
         position: estAchat ? 'below' : 'above',
@@ -1040,6 +1516,118 @@ export function calculerBot1MacroFractal(
           });
 
     if (!entree) continue;
+
+    // 🛣️ Filtre Autoroute FVG + Score Overmitigation (strictement causal jusqu'à l'entrée)
+    const tEntreeSec = convertirTempsEnSecondes(entree.serieExec[entree.idxEntree].time);
+    const idxBrutH4 = trouverIndexParTemps(serieH4, tEntreeSec);
+    const idxH4Ref = Math.max(
+      0,
+      Math.min(
+        serieH4.length - 1,
+        idxBrutH4 > 0 &&
+          (idxBrutH4 >= serieH4.length || convertirTempsEnSecondes(serieH4[idxBrutH4].time) > tEntreeSec)
+          ? idxBrutH4 - 1
+          : idxBrutH4
+      )
+    );
+    const nbObstaclesFvg = compterObstaclesFvgCouloir(
+      serieH4,
+      idxH4Ref,
+      estAchat,
+      entree.prixEntree,
+      entree.takeProfit,
+      lookbackFvgH4
+    );
+    const scoreOvermitigationPct = calculerScoreOvermitigationCouloir(
+      serieH4,
+      idxH4Ref,
+      entree.prixEntree,
+      entree.takeProfit,
+      30
+    );
+
+    if (filtreAutorouteFvg === 'MAX_1_FVG' && nbObstaclesFvg > 1) continue;
+    if (filtreAutorouteFvg === 'STRICT_0_FVG' && nbObstaclesFvg > 0) continue;
+
+    // 🧬 Filtre de Maturité LTF (Wyckoff Micro-W H1 ou Hybride Overmitigation >= 50 %) — 100 % causal
+    let maturiteLtfDetectee: string | undefined;
+    if (filtreMaturiteLtf !== 'DESACTIVE') {
+      const idxH4Decision = entree.idxBosH4Reference ?? idxH4Ref;
+      const tFinDecisionSec = Math.min(
+        tMaxVisibleSec,
+        entree.idxBosH4Reference !== undefined
+          ? convertirTempsEnSecondes(serieH4[idxH4Decision].time) + pasH4Sec
+          : tEntreeSec + Math.min(pasChartSec, 3600)
+      );
+
+      let h1Eval: Bougie[] | null = serieH1Globale;
+      let atrH1Eval: number[] | null = atrH1Globale;
+      let idxClotH1 = -1;
+
+      if (h1Eval && atrH1Eval) {
+        idxClotH1 = trouverIndexParTemps(h1Eval, tFinDecisionSec) - 1;
+      } else if (parametres.donneesM1Optionnelles && parametres.donneesM1Optionnelles.length > 200) {
+        const h1Locale = extraireSerieH1LocaleDepuisM1(parametres.donneesM1Optionnelles, tFinDecisionSec, 48);
+        if (h1Locale.length >= 12) {
+          h1Eval = h1Locale;
+          atrH1Eval = calculerATR14(h1Locale);
+          idxClotH1 = h1Locale.length - 1;
+        }
+      }
+
+      const estMicroW =
+        h1Eval && atrH1Eval && idxClotH1 >= 8
+          ? verifierMaturiteWyckoffMicroWH1(
+              h1Eval,
+              atrH1Eval,
+              idxClotH1,
+              estAchat,
+              fenetreMicroWHeures,
+              toleranceMicroWAtr
+            )
+          : verifierMaturiteSecondaryTestFallbackH4(
+              serieH4,
+              atrH4,
+              idxH4Decision,
+              estAchat,
+              fenetreMicroWHeures,
+              toleranceMicroWAtr
+            );
+
+      if (filtreMaturiteLtf === 'WYCKOFF_MICRO_W_H1') {
+        if (!estMicroW) continue;
+        maturiteLtfDetectee = 'Micro-W H1';
+      } else {
+        // Mode HYBRIDE_OVERMITIGATION_50 : exiger une signature de maturité uniquement en zone dense
+        let omBoiteH1 = 0;
+        if (h1Eval && idxClotH1 >= 24) {
+          let boxHaut = -Infinity;
+          let boxBas = Infinity;
+          for (let j = idxClotH1 - 24; j <= idxClotH1 - 4; j++) {
+            if (h1Eval[j].high > boxHaut) boxHaut = h1Eval[j].high;
+            if (h1Eval[j].low < boxBas) boxBas = h1Eval[j].low;
+          }
+          omBoiteH1 = calculerScoreOvermitigationCouloir(h1Eval, idxClotH1 - 4, boxBas, boxHaut, 20);
+        }
+
+        const enZoneDense =
+          scoreOvermitigationPct >= seuilHybrideOvermitigationPct ||
+          omBoiteH1 >= seuilHybrideOvermitigationPct;
+
+        if (enZoneDense) {
+          const estAbsorption =
+            h1Eval && idxClotH1 >= 7 ? verifierAbsorptionWyckoffH1(h1Eval, idxClotH1, estAchat) : false;
+          const estTremplin = verifierTremplinObAllieH4(serieH4, idxH4Decision, estAchat, 12);
+          if (!estMicroW && !estAbsorption && !estTremplin) continue;
+          maturiteLtfDetectee = estMicroW ? 'Micro-W H1' : estAbsorption ? 'Absorption H1' : 'Tremplin OB';
+        } else {
+          maturiteLtfDetectee = 'Couloir Fluide';
+        }
+      }
+    }
+
+    const badgeMaturiteTexte = maturiteLtfDetectee ? ` · 🧬 ${maturiteLtfDetectee}` : '';
+    const descriptionAvecAutoroute = `${descriptionComplete} · 🛣️ ${scoreOvermitigationPct}% (${nbObstaclesFvg} FVG)${badgeMaturiteTexte}`;
 
     // ⚔️ SECTION 3 : Gestion Pendant la Guerre (SL, TP, Durée max & Frais)
     const dureeMaxActive = biais.groupe === 'GROUPE_2' ? dureeMaxTradeVixJours : dureeMaxTradeJours;
@@ -1082,7 +1670,10 @@ export function calculerBot1MacroFractal(
       resultatRNet: gestion.resultatRNet,
       coutFraisEnR: gestion.coutFraisEnR,
       tailleStopLossPips: gestion.tailleStopLossPips,
-      descriptionSignal: biais.description,
+      scoreOvermitigationPct,
+      nbObstaclesFvg,
+      maturiteLtfDetectee,
+      descriptionSignal: descriptionAvecAutoroute,
     });
 
     derniereMacroDateUtilisee = biais.macroDate;
@@ -1093,6 +1684,8 @@ export function calculerBot1MacroFractal(
       const tDebut = bougieEntree.time;
       const tFin = bougieSortie.time;
       const badgeOB = gestion.prixTrancheOB !== undefined ? ' · +OB' : '';
+      const badgeAutoroute = ` · 🛣️${scoreOvermitigationPct}%`;
+      const badgeMaturite = maturiteLtfDetectee === 'Micro-W H1' ? ' · 🧬MW' : '';
 
       // Zone Take Profit (verte)
       boites.push({
@@ -1105,8 +1698,8 @@ export function calculerBot1MacroFractal(
         couleurBordure: '#10B981',
         label:
           gestion.statut === 'EN_COURS'
-            ? `🤖 ${entree.modeEntreeUtilise} (~${gestion.rrNet}R)`
-            : `${gestion.statut === 'WIN' ? '✅' : '❌'} ${gestion.resultatRNet >= 0 ? '+' : ''}${gestion.resultatRNet}R${badgeOB}`,
+            ? `🤖 ${entree.modeEntreeUtilise} (~${gestion.rrNet}R)${badgeAutoroute}${badgeMaturite}`
+            : `${gestion.statut === 'WIN' ? '✅' : '❌'} ${gestion.resultatRNet >= 0 ? '+' : ''}${gestion.resultatRNet}R${badgeOB}${badgeAutoroute}${badgeMaturite}`,
       });
 
       // Zone Stop Loss (rouge)
@@ -1142,6 +1735,97 @@ export function calculerBot1MacroFractal(
           epaisseur: 1,
           style: 'dotted',
         });
+      }
+
+      // ⚡ Zone de SPRINT RÉEL (20 % -> 80 % du trajet TP) + marqueur vrai choc exceptionnel
+      if (afficherZoneFusee) {
+        const distTP = Math.abs(entree.takeProfit - entree.prixEntree);
+        const nbBougiesTrade = Math.max(1, gestion.idxSortie - entree.idxEntree);
+
+        // 1) Repère le vrai segment de sprint : dernier passage sous 20 % -> premier passage >= 80 % du trajet TP
+        let idxPremier80 = -1;
+        for (let k = entree.idxEntree + 1; k <= gestion.idxSortie; k++) {
+          const bk = entree.serieExec[k];
+          const progMax = (estAchat ? bk.high - entree.prixEntree : entree.prixEntree - bk.low) / Math.max(1e-6, distTP);
+          if (progMax >= 0.8) {
+            idxPremier80 = k;
+            break;
+          }
+        }
+
+        if (idxPremier80 > entree.idxEntree) {
+          let idxDebutSprint = entree.idxEntree;
+          for (let k = idxPremier80; k >= entree.idxEntree; k--) {
+            const bk = entree.serieExec[k];
+            const progMin = (estAchat ? bk.low - entree.prixEntree : entree.prixEntree - bk.high) / Math.max(1e-6, distTP);
+            if (progMin <= 0.2) {
+              idxDebutSprint = k;
+              break;
+            }
+          }
+
+          // Applique la marge visuelle configurable (en % de la durée du sprint) avant et après le segment
+          const dureeSprintBougies = Math.max(1, idxPremier80 - idxDebutSprint);
+          const margeBougies = Math.round((dureeSprintBougies * margeZoneFuseePourcent) / 200);
+          const idxDebutAffiche = Math.max(entree.idxEntree, idxDebutSprint - margeBougies);
+          const idxFinAffiche = Math.min(gestion.idxSortie, idxPremier80 + margeBougies);
+
+          const dureeHeuresSprint = Math.max(
+            1,
+            Math.round(
+              (convertirTempsEnSecondes(entree.serieExec[idxPremier80].time) -
+                convertirTempsEnSecondes(entree.serieExec[idxDebutSprint].time)) /
+                3600
+            )
+          );
+          const partTempsPct = Math.min(100, Math.round((dureeSprintBougies / nbBougiesTrade) * 100));
+
+          // Boîte dorée précise qui encadre UNIQUEMENT la zone 20 % -> 80 % du TP pendant le vrai sprint
+          const prix20 = estAchat ? entree.prixEntree + 0.2 * distTP : entree.prixEntree - 0.2 * distTP;
+          const prix80 = estAchat ? entree.prixEntree + 0.8 * distTP : entree.prixEntree - 0.8 * distTP;
+
+          boites.push({
+            id: `bot1-fusee-${d}-${entree.idxEntree}`,
+            prixHaut: Math.max(prix20, prix80),
+            prixBas: Math.min(prix20, prix80),
+            dateDebut: entree.serieExec[idxDebutAffiche].time,
+            dateFin: entree.serieExec[idxFinAffiche].time,
+            couleurFond: 'rgba(245, 158, 11, 0.20)',
+            couleurBordure: '#F59E0B',
+            label: `⚡ Sprint ${dureeHeuresSprint}h (${partTempsPct}% du trade)`,
+          });
+        }
+
+        // 2) Marqueur choc uniquement si une bougie parcourt >= 25 % de tout le TP ET >= 3.0× ATR (évite les faux pics nocturnes)
+        const atrSerieExec = entree.serieExec === serieH4 ? atrH4 : atrFine;
+        let idxBougieChoc = -1;
+        let meilleurGainBougie = 0;
+        let meilleurRatioAtr = 0;
+
+        for (let k = entree.idxEntree + 1; k <= gestion.idxSortie; k++) {
+          const bk = entree.serieExec[k];
+          const gainSens = estAchat ? bk.close - bk.open : bk.open - bk.close;
+          const atrRef = atrSerieExec[Math.max(0, k - 1)];
+          if (gainSens > meilleurGainBougie && atrRef > 1e-6) {
+            meilleurGainBougie = gainSens;
+            meilleurRatioAtr = (bk.high - bk.low) / atrRef;
+            idxBougieChoc = k;
+          }
+        }
+
+        const partTrajetChoc = distTP > 1e-6 ? meilleurGainBougie / distTP : 0;
+        if (idxBougieChoc >= 0 && meilleurRatioAtr >= 3.0 && partTrajetChoc >= 0.25) {
+          const bF = entree.serieExec[idxBougieChoc];
+          labels.push({
+            id: `bot1-choc-${d}-${idxBougieChoc}`,
+            prix: estAchat ? bF.high : bF.low,
+            date: bF.time,
+            texte: `⚡ +${Math.round(partTrajetChoc * 100)}% TP (×${meilleurRatioAtr.toFixed(1)}ATR)`,
+            couleur: '#111827',
+            couleurFond: '#F59E0B',
+            position: estAchat ? 'above' : 'below',
+          });
+        }
       }
     }
   }
@@ -1249,10 +1933,13 @@ export function executerSimulationBot1MacroFractal(
     afficherBandeauStats: false,
   });
 
-  const resolus = res.trades.filter((t) => t.statut !== 'EN_COURS');
+  const totalTradesResolus = res.trades.filter((t) => t.statut !== 'EN_COURS');
+  const resolus = totalTradesResolus;
+  const modeMM: ModeMoneyManagementBot1 = options.parametresBot1?.modeMoneyManagement ?? 'FIXE';
   let capitalActuel = capitalInitial;
   let capitalPic = capitalInitial;
   let maxDDMontant = 0;
+  let pertesConsecutives = 0;
   let totalGains = 0;
   let totalPertes = 0;
   let totalFraisMontant = 0;
@@ -1267,17 +1954,32 @@ export function executerSimulationBot1MacroFractal(
   ];
 
   for (const t of resolus) {
-    const risqueMontant = (capitalActuel * risquePourcent) / 100;
+    // Calcul du multiplicateur adaptatif de risque selon le mode choisi (Drawdown Scaling ou Réduction après pertes)
+    const ddCourantPct = capitalPic > 0 ? ((capitalPic - capitalActuel) / capitalPic) * 100 : 0;
+    let multRisque = 1.0;
+    if (modeMM === 'DRAWDOWN_SCALING') {
+      if (ddCourantPct >= 10) multRisque = 0.4;
+      else if (ddCourantPct >= 5) multRisque = 0.6;
+    } else if (modeMM === 'REDUCTION_APRES_PERTES') {
+      if (pertesConsecutives === 1) multRisque = 0.8;
+      else if (pertesConsecutives === 2) multRisque = 0.6;
+      else if (pertesConsecutives >= 3) multRisque = 0.5;
+    }
+
+    const risqueEffectifPct = risquePourcent * multRisque;
+    const risqueMontant = (capitalActuel * risqueEffectifPct) / 100;
     const fraisMontant = Number((risqueMontant * t.coutFraisEnR).toFixed(2));
     const pnlMontant = Number((risqueMontant * t.resultatRNet).toFixed(2));
     const estWin = t.resultatRNet > 0;
 
     if (estWin) {
       nbGagnants++;
+      pertesConsecutives = 0;
       totalGains += pnlMontant;
       sommeRRGagnants += t.resultatRNet;
     } else {
       nbPerdants++;
+      pertesConsecutives++;
       totalPertes += Math.abs(pnlMontant);
     }
 

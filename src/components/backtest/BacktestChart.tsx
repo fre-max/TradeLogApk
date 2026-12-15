@@ -64,6 +64,13 @@ import {
   type SetupOrchestreSMC,
 } from '@/lib/indicators/favoris/orchestrateurSMC';
 import type { SignalSandboxPlage, ZoneShvedAvecScore } from '@/lib/indicators/favoris/sandboxDojiShvedPlage';
+import { construireAnnoncesPourBougies } from '@/data/calendrierEcoHistorique';
+import { BandeAnnoncesEcoChart, type PastilleEcoPositionnee } from './BandeAnnoncesEcoChart';
+import {
+  ZonesSessionsChart,
+  extraireSegmentsSessions,
+  type BandeSessionPositionnee,
+} from './ZonesSessionsChart';
 
 // ─── 🛠️ Seuils de détection tactile élargis ──────────────────────────────────
 // 30px de tolérance au lieu de 5px par défaut pour faciliter la sélection au doigt.
@@ -230,6 +237,127 @@ export const BacktestChart = React.forwardRef<
   const chargerScriptsIndicateurs = useBacktestStore((s) => s.chargerScriptsIndicateurs);
   const toggleVisibiliteScript = useBacktestStore((s) => s.toggleVisibiliteScript);
   const retirerScriptDuGraphique = useBacktestStore((s) => s.retirerScriptDuGraphique);
+
+  // 📅 Annonces économiques collées à la barre de temps (style TradingView, 100 % hors-ligne 2000–2026)
+  const [afficherAnnoncesEco, setAfficherAnnoncesEco] = useState<boolean>(true);
+  const [pastillesEcoVisibles, setPastillesEcoVisibles] = useState<PastilleEcoPositionnee[]>([]);
+  const [largeurZoneEco, setLargeurZoneEco] = useState<number>(800);
+
+  // 🕒 Zones d'ouverture Londres (02h–05h EST) & New York (07h–11h EST)
+  const [afficherSessionsLondresNY, setAfficherSessionsLondresNY] = useState<boolean>(true);
+  const [bandesSessionsVisibles, setBandesSessionsVisibles] = useState<BandeSessionPositionnee[]>([]);
+  const estUniteCompatibleSessions = ['1m', '5m', '15m', '30m', '1h', 'M1', 'M5', 'M15', 'M30', 'H1'].includes(
+    timeframe
+  );
+
+  const annoncesEcoDataset = useMemo(
+    () => construireAnnoncesPourBougies(donneesCompletes, actif || paireCloud || 'EURUSD'),
+    [donneesCompletes, actif, paireCloud]
+  );
+
+  // Référence toujours à jour pour recalculer les pastilles Éco et les zones Londres / NY depuis gererScale / ResizeObserver
+  const rafEcoRef = useRef<number | null>(null);
+  const recalculerPastillesEcoRef = useRef<() => void>(() => {});
+  recalculerPastillesEcoRef.current = () => {
+    const chart = chartRef.current;
+    const conteneur = chartContainerRef.current;
+    if (!chart || !conteneur) {
+      setPastillesEcoVisibles((prev) => (prev.length === 0 ? prev : []));
+      setBandesSessionsVisibles((prev) => (prev.length === 0 ? prev : []));
+      return;
+    }
+
+    const largeurUtile = Math.max(100, conteneur.clientWidth - 64);
+    setLargeurZoneEco((prev) => (Math.abs(prev - largeurUtile) > 1 ? largeurUtile : prev));
+
+    const range = chart.timeScale().getVisibleLogicalRange();
+    if (!range) return;
+
+    const minIdx = Math.max(0, Math.floor(range.from) - 2);
+    const maxIdx = Math.min(indexCourant, Math.ceil(range.to) + 2);
+
+    // 1️⃣ Pastilles d'annonces économiques collées à la barre de temps
+    if (afficherAnnoncesEco && annoncesEcoDataset.length > 0) {
+      const nouvelles: PastilleEcoPositionnee[] = [];
+      for (const item of annoncesEcoDataset) {
+        // Respect strict du mode Replay : ne jamais afficher une annonce future au-delà d'indexCourant
+        if (item.indexBougie < minIdx) continue;
+        if (item.indexBougie > maxIdx) break;
+        const x = chart.timeScale().logicalToCoordinate(item.indexBougie as any);
+        if (x === null || !Number.isFinite(x)) continue;
+        nouvelles.push({
+          id: `eco-${item.indexBougie}-${item.dateYmd}`,
+          x: Math.round(x),
+          dateYmd: item.dateYmd,
+          annonces: item.annonces,
+          impactMax: item.impactMax,
+        });
+      }
+      setPastillesEcoVisibles(nouvelles);
+    } else {
+      setPastillesEcoVisibles((prev) => (prev.length === 0 ? prev : []));
+    }
+
+    // 2️⃣ Zones verticales d'ouverture Londres (02h–05h EST) et New York (07h–11h EST)
+    if (afficherSessionsLondresNY && estUniteCompatibleSessions && donneesCompletes.length > 0) {
+      const segments = extraireSegmentsSessions(donneesCompletes, minIdx, maxIdx);
+
+      // Estime la demi-largeur d'une bougie en pixels pour englober proprement du bord gauche au bord droit
+      const idxRef = Math.max(0, Math.min(indexCourant - 1, Math.floor(range.from)));
+      const xRef0 = chart.timeScale().logicalToCoordinate(idxRef as any);
+      const xRef1 = chart.timeScale().logicalToCoordinate((idxRef + 1) as any);
+      const espacementPx =
+        xRef0 !== null && xRef1 !== null && Number.isFinite(xRef1 - xRef0) && xRef1 - xRef0 > 0
+          ? xRef1 - xRef0
+          : 6;
+      const demiBougiePx = espacementPx / 2;
+
+      const nouvellesBandes: BandeSessionPositionnee[] = [];
+      for (const seg of segments) {
+        const xDebutCentre = chart.timeScale().logicalToCoordinate(seg.idxDebut as any);
+        const xFinCentre = chart.timeScale().logicalToCoordinate(seg.idxFin as any);
+        if (xDebutCentre === null || xFinCentre === null) continue;
+        if (!Number.isFinite(xDebutCentre) || !Number.isFinite(xFinCentre)) continue;
+
+        const xDebut = Math.round(xDebutCentre - demiBougiePx);
+        const xFin = Math.round(xFinCentre + demiBougiePx);
+        if (xFin < 0 || xDebut > largeurUtile || xFin - xDebut < 2) continue;
+
+        nouvellesBandes.push({
+          id: `sess-${seg.session}-${seg.dateYmd}-${seg.idxDebut}`,
+          session: seg.session,
+          xDebut,
+          xFin,
+          dateYmd: seg.dateYmd,
+        });
+        if (nouvellesBandes.length >= 120) break;
+      }
+      setBandesSessionsVisibles(nouvellesBandes);
+    } else {
+      setBandesSessionsVisibles((prev) => (prev.length === 0 ? prev : []));
+    }
+  };
+
+  const planifierMajPastillesEco = useCallback(() => {
+    if (rafEcoRef.current !== null) return;
+    rafEcoRef.current = requestAnimationFrame(() => {
+      rafEcoRef.current = null;
+      recalculerPastillesEcoRef.current();
+    });
+  }, []);
+
+  // Synchronise les pastilles Éco et les zones Londres / NY quand le Replay avance, qu'on change de paire/UT ou de bouton
+  useEffect(() => {
+    planifierMajPastillesEco();
+  }, [
+    annoncesEcoDataset,
+    donneesCompletes,
+    indexCourant,
+    afficherAnnoncesEco,
+    afficherSessionsLondresNY,
+    estUniteCompatibleSessions,
+    planifierMajPastillesEco,
+  ]);
 
   // Charge les scripts d'indicateurs à l'initialisation
   useEffect(() => {
@@ -1486,6 +1614,7 @@ export const BacktestChart = React.forwardRef<
 
     const gererScale = () => {
       planifierRedessinOverlay();
+      planifierMajPastillesEco();
       
       // Détecter si on se rapproche des premières bougies chargées (Logical Index < 30)
       const range = chart.timeScale().getVisibleLogicalRange();
@@ -1663,6 +1792,7 @@ export const BacktestChart = React.forwardRef<
           if (overlayCanvasRef.current) overlayCanvasRef.current.width = largeur;
         }
         redessinerOverlay();
+        planifierMajPastillesEco();
       }
     });
     observateur.observe(chartContainerRef.current);
@@ -1671,6 +1801,10 @@ export const BacktestChart = React.forwardRef<
       if (rafOverlayRef.current !== null) {
         cancelAnimationFrame(rafOverlayRef.current);
         rafOverlayRef.current = null;
+      }
+      if (rafEcoRef.current !== null) {
+        cancelAnimationFrame(rafEcoRef.current);
+        rafEcoRef.current = null;
       }
       desabonnerSelection();
       desabonnerDeselection();
@@ -2474,15 +2608,58 @@ export const BacktestChart = React.forwardRef<
             </span>
           </>
         )}
-        {activeTool && (
-          <span className="ml-auto text-[10px] opacity-50">
-            <kbd className={`px-1 rounded text-[9px] ${theme === 'dark' ? 'bg-[#2a2e39]' : 'bg-[#e0e3eb]'}`}>Esc</kbd> pour annuler
-          </span>
-        )}
+        <div className="ml-auto flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setAfficherSessionsLondresNY((v) => !v)}
+            className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border transition-colors cursor-pointer flex items-center gap-1 ${
+              afficherSessionsLondresNY
+                ? 'bg-sky-500/15 border-sky-500/50 text-sky-400 hover:bg-sky-500/25'
+                : theme === 'dark'
+                  ? 'bg-[#2a2e39]/60 border-[#363a45] text-[#787b86] hover:text-slate-200'
+                  : 'bg-white border-slate-300 text-slate-500 hover:text-slate-800'
+            }`}
+            title="Afficher ou masquer les zones d'ouverture Londres (02h–05h EST) et New York (07h–11h EST)"
+          >
+            <span>🕒</span>
+            <span>Londres / NY</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setAfficherAnnoncesEco((v) => !v)}
+            className={`px-2 py-0.5 rounded-md text-[10px] font-semibold border transition-colors cursor-pointer flex items-center gap-1 ${
+              afficherAnnoncesEco
+                ? 'bg-rose-500/15 border-rose-500/50 text-rose-400 hover:bg-rose-500/25'
+                : theme === 'dark'
+                  ? 'bg-[#2a2e39]/60 border-[#363a45] text-[#787b86] hover:text-slate-200'
+                  : 'bg-white border-slate-300 text-slate-500 hover:text-slate-800'
+            }`}
+            title="Afficher ou masquer les pastilles d'annonces économiques sur la barre de temps (style TradingView)"
+          >
+            <span>📅</span>
+            <span>Annonces</span>
+          </button>
+          {activeTool && (
+            <span className="text-[10px] opacity-50">
+              <kbd className={`px-1 rounded text-[9px] ${theme === 'dark' ? 'bg-[#2a2e39]' : 'bg-[#e0e3eb]'}`}>Esc</kbd> pour annuler
+            </span>
+          )}
+        </div>
       </div>
 
       <div className="relative flex-1 min-h-0 overflow-hidden">
         <div ref={chartContainerRef} className="w-full h-full" />
+
+        {/* ── 🕒 Zones d'ouverture Londres (bleu) & New York (ambre) ── */}
+        {afficherSessionsLondresNY && (
+          <ZonesSessionsChart
+            bandes={bandesSessionsVisibles}
+            largeurZone={largeurZoneEco}
+            uniteTropGrande={!estUniteCompatibleSessions}
+            theme={theme}
+          />
+        )}
+
         <canvas
           ref={overlayCanvasRef}
           width={chartContainerRef.current?.clientWidth ?? 800}
@@ -2490,6 +2667,15 @@ export const BacktestChart = React.forwardRef<
           className="absolute inset-0 pointer-events-none"
           style={{ zIndex: 10 }}
         />
+
+        {/* ── 📅 Bande d'Annonces Économiques collée à la barre de temps (Style TradingView) ── */}
+        {afficherAnnoncesEco && (
+          <BandeAnnoncesEcoChart
+            pastilles={pastillesEcoVisibles}
+            largeurZone={largeurZoneEco}
+            theme={theme}
+          />
+        )}
 
         {/* ── Légende Flottante des Indicateurs Actifs (Style TradingView) ── */}
         <div className="absolute top-2 left-2 z-20 flex flex-col gap-1 pointer-events-auto select-none max-h-56 overflow-y-auto pr-1">

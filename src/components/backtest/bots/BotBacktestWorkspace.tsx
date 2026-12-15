@@ -8,8 +8,12 @@ import {
 } from '@/lib/bot/simulateurOrchestrateurSMC';
 import {
   executerSimulationBot1MacroFractal,
+  type FiltreAutorouteFvg,
+  type FiltreMaturiteLtf,
+  type FiltreStructureBosD1,
   type ModeEntreeGroupe1,
   type ModeEntreeGroupe2,
+  type ModeMoneyManagementBot1,
 } from '@/lib/indicators/favoris/bot1MacroFractal';
 import { executerSimulationBot2PortefeuillePrix } from '@/lib/indicators/favoris/bot2PortefeuillePrix';
 import {
@@ -120,10 +124,13 @@ export function BotBacktestWorkspace() {
   const [moteurBotActif, setMoteurBotActif] = useState<'ORCHESTRATEUR_SMC' | 'BOT1_MACRO' | 'BOT2_PRIX'>('BOT1_MACRO');
 
   // Réglages simples de Bot 1 — Macro-Fractal
-  // Paramètres Bot 1 — Architecture en 3 Sections (Biais -> Entrée & R:R -> Pendant la Guerre)
+  // Paramètres Bot 1 — Architecture en 3 Sections (Biais + BOS D1 -> Entrée & R:R -> Pendant la Guerre)
   const [bot1ActiverUS2Y, setBot1ActiverUS2Y] = useState<boolean>(true);
   const [bot1ActiverVIX, setBot1ActiverVIX] = useState<boolean>(true);
   const [bot1ActiverEurUs, setBot1ActiverEurUs] = useState<boolean>(true);
+  const [bot1FiltreBosD1, setBot1FiltreBosD1] = useState<FiltreStructureBosD1>('EXCLURE_ALIGNE_BOS2_PLUS');
+  const [bot1FiltreAutorouteFvg, setBot1FiltreAutorouteFvg] = useState<FiltreAutorouteFvg>('MAX_1_FVG');
+  const [bot1FiltreMaturiteLtf, setBot1FiltreMaturiteLtf] = useState<FiltreMaturiteLtf>('WYCKOFF_MICRO_W_H1');
   const [bot1ModeGroupe1, setBot1ModeGroupe1] = useState<ModeEntreeGroupe1>('MICRO_RETEST_25_TP25R');
   const [bot1ModeGroupe2, setBot1ModeGroupe2] = useState<ModeEntreeGroupe2>('FRACTIONNE_50_OB');
   const [bot1FenetreG1, setBot1FenetreG1] = useState<number>(5);
@@ -131,6 +138,7 @@ export function BotBacktestWorkspace() {
   const [bot1RRCibleD1, setBot1RRCibleD1] = useState<number>(2.0);
   const [bot1DureeMaxG1, setBot1DureeMaxG1] = useState<number>(20);
   const [bot1DureeMaxG2, setBot1DureeMaxG2] = useState<number>(10);
+  const [bot1ModeMM, setBot1ModeMM] = useState<ModeMoneyManagementBot1>('DRAWDOWN_SCALING');
 
   // Réglages simples de Bot 2 — Portefeuille Prix Décorrélé
   const [bot2ActiverConnors, setBot2ActiverConnors] = useState<boolean>(true);
@@ -303,6 +311,7 @@ export function BotBacktestWorkspace() {
 
       if (moteurBotActif === 'BOT1_MACRO') {
         const utiliseH1 =
+          bot1FiltreMaturiteLtf !== 'DESACTIVE' ||
           bot1ModeGroupe1 === 'DIRECT_H1_6B' ||
           bot1ModeGroupe1 === 'MICRO_RETEST_25_TP25R' ||
           bot1ModeGroupe2 === 'BOS_H1_APRES_H4' ||
@@ -320,6 +329,9 @@ export function BotBacktestWorkspace() {
             activerUS2YFade: bot1ActiverUS2Y,
             activerVIXPanique: bot1ActiverVIX,
             activerEcartEurUs2Y: bot1ActiverEurUs,
+            filtreStructureBosD1: bot1FiltreBosD1,
+            filtreAutorouteFvg: bot1FiltreAutorouteFvg,
+            filtreMaturiteLtf: bot1FiltreMaturiteLtf,
             modeEntreeGroupe1: bot1ModeGroupe1,
             modeEntreeGroupe2: bot1ModeGroupe2,
             fenetreRechercheJours: bot1FenetreG1,
@@ -327,6 +339,7 @@ export function BotBacktestWorkspace() {
             rrCibleD1: bot1RRCibleD1,
             dureeMaxTradeJours: bot1DureeMaxG1,
             dureeMaxTradeVixJours: bot1DureeMaxG2,
+            modeMoneyManagement: bot1ModeMM,
           },
         });
       } else if (moteurBotActif === 'BOT2_PRIX') {
@@ -402,6 +415,9 @@ export function BotBacktestWorkspace() {
                 activerUS2YFade: bot1ActiverUS2Y,
                 activerVIXPanique: bot1ActiverVIX,
                 activerEcartEurUs2Y: bot1ActiverEurUs,
+                filtreStructureBosD1: bot1FiltreBosD1,
+                filtreAutorouteFvg: bot1FiltreAutorouteFvg,
+                filtreMaturiteLtf: bot1FiltreMaturiteLtf,
                 modeEntreeGroupe1: bot1ModeGroupe1,
                 modeEntreeGroupe2: bot1ModeGroupe2,
                 fenetreRechercheJours: bot1FenetreG1,
@@ -439,7 +455,8 @@ export function BotBacktestWorkspace() {
     if (donneesM1 && donneesM1.length > 200) {
       const tfCibleReplay =
         cible === 'BOT1_MACRO' &&
-        (bot1ModeGroupe1 === 'DIRECT_H1_6B' ||
+        (bot1FiltreMaturiteLtf !== 'DESACTIVE' ||
+          bot1ModeGroupe1 === 'DIRECT_H1_6B' ||
           bot1ModeGroupe1 === 'MICRO_RETEST_25_TP25R' ||
           bot1ModeGroupe2 === 'BOS_H1_APRES_H4' ||
           bot1ModeGroupe2 === 'FRACTIONNE_50_OB')
@@ -926,6 +943,26 @@ export function BotBacktestWorkspace() {
                   <span>🚨 Groupe 2 : Panique VIX (AUDJPY · GBPJPY · CADJPY)</span>
                 </label>
               </div>
+              <div className="pt-1.5 border-t border-border/50 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-txt2">
+                    📐 Filtre Structure BOS D1 (HTF · validé 6/6 paires OOS)
+                  </label>
+                  <select
+                    value={bot1FiltreBosD1}
+                    onChange={(e) => setBot1FiltreBosD1(e.target.value as FiltreStructureBosD1)}
+                    className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                  >
+                    <option value="EXCLURE_ALIGNE_BOS2_PLUS">
+                      🏆 Exclure Aligné BOS 2+ D1 (Recommandé · G/DD 7.09 G1 / 7.80 G2)
+                    </option>
+                    <option value="SNIPER_CONTRE_BOS2_PLUS">
+                      🎯 Mode Sniper : Uniquement Contre BOS 2+ D1 (WR & PF max)
+                    </option>
+                    <option value="DESACTIVE">Désactivé (Prendre tous les rangs BOS D1)</option>
+                  </select>
+                </div>
+              </div>
             </div>
 
             {/* 🎯 SECTION 2 — Raffinage d'Entrée & Réduction du SL */}
@@ -988,6 +1025,45 @@ export function BotBacktestWorkspace() {
                   />
                 </div>
               </div>
+              <div className="pt-1.5 border-t border-border/50 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-txt2">
+                    🛣️ Filtre Autoroute FVG (OverMitigation · 6/6 paires OOS)
+                  </label>
+                  <select
+                    value={bot1FiltreAutorouteFvg}
+                    onChange={(e) => setBot1FiltreAutorouteFvg(e.target.value as FiltreAutorouteFvg)}
+                    className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                  >
+                    <option value="MAX_1_FVG">
+                      🏆 Autoroute &lt;= 1 obstacle FVG (Recommandé · WR &amp; PF OOS optimisés)
+                    </option>
+                    <option value="STRICT_0_FVG">
+                      🎯 Autoroute 0 FVG Strict (Qualité &amp; Win-Rate max)
+                    </option>
+                    <option value="DESACTIVE">Désactivé (Tous les couloirs)</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-txt2">
+                    🧬 Maturité LTF sous BOS H4 (Wyckoff · 26 ans CAL+OOS)
+                  </label>
+                  <select
+                    value={bot1FiltreMaturiteLtf}
+                    onChange={(e) => setBot1FiltreMaturiteLtf(e.target.value as FiltreMaturiteLtf)}
+                    className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                  >
+                    <option value="WYCKOFF_MICRO_W_H1">
+                      🏆 Wyckoff Micro-W H1 (Recommandé · WR 38.4% · PF 1.50 · +136.7R)
+                    </option>
+                    <option value="HYBRIDE_OVERMITIGATION_50">
+                      🔀 Hybride Overmitigation &gt;= 50% (WR 36.4% · 825 trades)
+                    </option>
+                    <option value="DESACTIVE">Désactivé (1er BOS H4 standard)</option>
+                  </select>
+                </div>
+              </div>
             </div>
 
             {/* ⚔️ SECTION 3 — Gestion Pendant la Guerre */}
@@ -1033,6 +1109,26 @@ export function BotBacktestWorkspace() {
                     onChange={(e) => setBot1DureeMaxG2(Math.max(3, Number(e.target.value) || 10))}
                     className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
                   />
+                </div>
+              </div>
+              <div className="pt-1.5 border-t border-border/50 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-txt2">
+                    💰 Money Management Adaptatif (26 ans CAL+OOS)
+                  </label>
+                  <select
+                    value={bot1ModeMM}
+                    onChange={(e) => setBot1ModeMM(e.target.value as ModeMoneyManagementBot1)}
+                    className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                  >
+                    <option value="DRAWDOWN_SCALING">
+                      🏆 Drawdown Scaling (DD&gt;5% ➔ ×0.6, DD&gt;10% ➔ ×0.4 · DD -33%)
+                    </option>
+                    <option value="REDUCTION_APRES_PERTES">
+                      🥈 Réduction après Pertes (1L ➔ ×0.8, 2L ➔ ×0.6, 3L+ ➔ ×0.5)
+                    </option>
+                    <option value="FIXE">Risque Fixe 100% (Standard)</option>
+                  </select>
                 </div>
               </div>
             </div>

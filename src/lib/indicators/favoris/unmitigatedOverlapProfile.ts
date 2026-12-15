@@ -15,6 +15,8 @@
 
 import {
   calculerUnmitigatedOverlapProfile,
+  detecterPivotsZigZagAdaptatifAtr,
+  type ModeZigZagUOP,
   type OptionsUOP,
   type ResultatUOP,
   type PalierChevauchement,
@@ -32,6 +34,8 @@ export type ResultatOverlapProfile = ResultatUOP;
 
 export {
   calculerUnmitigatedOverlapProfile,
+  detecterPivotsZigZagAdaptatifAtr,
+  type ModeZigZagUOP,
   type OptionsUOP,
   type ResultatUOP,
   type PalierChevauchement,

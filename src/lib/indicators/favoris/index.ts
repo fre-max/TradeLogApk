@@ -32,4 +32,5 @@ export * from './orchestrateurSMC';
 export * from './orchestrateurAimantTP';
 export * from './liquidationReintegrationLTF';
 export * from './orderBlocksProtegesVagues';
+export * from './miniBosSweepChoch';
 

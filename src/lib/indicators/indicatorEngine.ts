@@ -35,6 +35,7 @@ import { calculerLiquidationReintegrationLTF } from './favoris/liquidationReinte
 import { calculerOrderBlocksProtegesVagues } from './favoris/orderBlocksProtegesVagues';
 import { calculerBot1MacroFractal } from './favoris/bot1MacroFractal';
 import { calculerBot2PortefeuillePrix } from './favoris/bot2PortefeuillePrix';
+import { calculerMiniBosSweepChoch } from './favoris/miniBosSweepChoch';
 import { calculerUnmitigatedVolumeProfile } from './unmitigatedVolumeProfile';
 import { calculerWyckoffPointAndFigure } from './wyckoffPointFigure';
 import { calculerZigZag } from './zigzag';
@@ -43,7 +44,7 @@ import { calculerZigZag } from './zigzag';
 const CLE_STORAGE_INDICATEURS = 'tradelog_indicator_scripts_v2';
 const CLE_STORAGE_VERSION_INDICATEURS = 'tradelog_indicators_catalogue_version';
 const CLE_STORAGE_INDICATEURS_SUPPRIMES = 'tradelog_indicators_deleted_ids';
-const VERSION_CATALOGUE_INDICATEURS = '3.47.0';
+const VERSION_CATALOGUE_INDICATEURS = '3.54.0';
 
 /**
  * 5 indicateurs officiels et modulaires pré-installés par défaut.
@@ -2253,12 +2254,14 @@ return {
     nom: 'Profil de Chevauchement Non-Mitigé (UOP)',
     description: 'Volume Profile basé sur le vrai taux de chevauchement des bougies (et non les ticks). Détecte les paliers non mitigés et identifie les plages de prix uniformes.',
     auteur: 'TradeLog AI / Research',
-    version: '1.0.0',
+    version: '1.1.0',
     type: 'overlay',
     actif: true,
     visibleSurGraphique: true,
     collecteActive: true,
     parametres: {
+      modeZigZag: 'ADAPTATIF_ATR',
+      multiplicateurAtrZigZag: 1.5,
       zigzagDepth: 8,
       zigzagDeviation: 0,
       zigzagBackstep: 3,
@@ -2319,8 +2322,31 @@ return {
         groupe: 'Traitement Anatomique des Bougies',
       },
       {
+        cle: 'modeZigZag',
+        label: '📐 Mode Structure ZigZag',
+        description: 'ADAPTATIF_ATR ajuste automatiquement la sensibilité des vagues selon la volatilité réelle (ATR 14) ; FIXE utilise une profondeur fixe en bougies.',
+        type: 'select',
+        valeurParDefaut: 'ADAPTATIF_ATR',
+        options: [
+          { label: '⚡ Adaptatif ATR (Auto-calibré · Recommandé)', value: 'ADAPTATIF_ATR' },
+          { label: 'Fixe (Profondeur en bougies)', value: 'FIXE' },
+        ],
+        groupe: 'Structure ZigZag',
+      },
+      {
+        cle: 'multiplicateurAtrZigZag',
+        label: 'Multiplicateur ATR ZigZag (Adaptatif)',
+        description: 'Amplitude de retournement en multiple d\'ATR 14 requise pour valider un nouveau pivot (défaut : 1.5)',
+        type: 'number',
+        valeurParDefaut: 1.5,
+        min: 0.5,
+        max: 5.0,
+        step: 0.1,
+        groupe: 'Structure ZigZag',
+      },
+      {
         cle: 'zigzagDepth',
-        label: 'Sensibilité Pivots ZigZag',
+        label: 'Sensibilité Pivots ZigZag (Mode Fixe)',
         description: 'Nombre de bougies de confirmation à gauche et à droite pour délimiter les sommets et creux',
         type: 'number',
         valeurParDefaut: 8,
@@ -2498,6 +2524,8 @@ return {
     if (!bougies || bougies.length < 15) return { donnees: {}, primitives: {} };
 
     const res = calculerUnmitigatedOverlapProfile(bougies, {
+      modeZigZag: parametres.modeZigZag || 'ADAPTATIF_ATR',
+      multiplicateurAtrZigZag: Number(parametres.multiplicateurAtrZigZag ?? 1.5),
       zigzagDepth: Number(parametres.zigzagDepth || 8),
       zigzagDeviation: Number(parametres.zigzagDeviation || 0),
       zigzagBackstep: Number(parametres.zigzagBackstep || 3),
@@ -6603,11 +6631,11 @@ return {
   },
   {
     id: 'script-bot1-macro-fractal',
-    nom: '🤖 Bot 1 v2.0 — Macro-Fractal (Biais ➔ Entrée LTF ➔ Guerre)',
+    nom: '🤖 Bot 1 v2.4 — Macro-Fractal (Biais + BOS D1 ➔ Micro-W H1 & Autoroute FVG ➔ Guerre)',
     description:
-      'Architecture en 4 sections : 1) Détermination du Biais Macro (US 2Y, Écart 2Y EUR-US, Panique VIX JPY pures) -> 2) Raffinage Entrée & R:R (Micro-Retest 25% + TP 2.5R sur Majeures ; Fractionné 50% Marché + 50% Bord OB ou BOS H1 sur VIX JPY) -> 3) Gestion Pendant la Guerre -> 4) Visuel & Frais Courtier.',
+      'Architecture en 4 sections : 1) Détermination du Biais Macro + Filtre Structure BOS D1 -> 2) Raffinage Entrée, Maturité Wyckoff Micro-W H1 (WR 38.4%, PF 1.50, +136.7R sur 26 ans) & Autoroute OverMitigation FVG -> 3) Gestion Pendant la Guerre -> 4) Visuel Sprint & Frais Courtier.',
     auteur: 'TradeLog Quant',
-    version: '2.0.0',
+    version: '2.4.0',
     type: 'overlay',
     actif: false,
     visibleSurGraphique: false,
@@ -6619,16 +6647,26 @@ return {
       seuilChocUS2YBps: 10,
       seuilChocVIXPct: 20,
       seuilEcartEurUsBps: 12,
+      filtreStructureBosD1: 'EXCLURE_ALIGNE_BOS2_PLUS',
+      profondeurPivotD1: 3,
       modeEntreeGroupe1: 'MICRO_RETEST_25_TP25R',
       modeEntreeGroupe2: 'FRACTIONNE_50_OB',
       fenetreRechercheJours: 5,
       fenetreRechercheVixJours: 1,
+      filtreAutorouteFvg: 'MAX_1_FVG',
+      lookbackFvgH4: 100,
+      filtreMaturiteLtf: 'WYCKOFF_MICRO_W_H1',
+      fenetreMicroWHeures: 16,
+      toleranceMicroWAtr: 1.2,
+      seuilHybrideOvermitigationPct: 50,
       rrCibleD1: 2.0,
       dureeMaxTradeJours: 20,
       dureeMaxTradeVixJours: 10,
       spreadFraisPips: 1.0,
       commissionPips: 0.0,
       afficherZonesPositions: true,
+      afficherZoneFusee: true,
+      margeZoneFuseePourcent: 25,
       afficherSignauxMacro: true,
       afficherBandeauStats: true,
     },
@@ -6676,6 +6714,31 @@ return {
         min: 10,
         max: 50,
         step: 2,
+        groupe: '1️⃣ Détermination du Biais',
+      },
+      {
+        cle: 'filtreStructureBosD1',
+        label: '📐 Filtre Structure BOS D1 (HTF)',
+        description:
+          'Validé sur 26 ans (CAL + OOS, 6/6 paires OOS) : évite les entrées tardives dans le sens d\'une tendance D1 déjà à son 2e BOS ou plus (G/DD 5.20 ➔ 7.09 sur G1, 5.65 ➔ 7.80 sur G2).',
+        type: 'select',
+        valeurParDefaut: 'EXCLURE_ALIGNE_BOS2_PLUS',
+        options: [
+          { label: '🏆 Exclure Aligné BOS 2+ D1 (Recommandé · ~85 % trades)', value: 'EXCLURE_ALIGNE_BOS2_PLUS' },
+          { label: '🎯 Mode Sniper : Uniquement Contre BOS 2+ D1 (WR max)', value: 'SNIPER_CONTRE_BOS2_PLUS' },
+          { label: 'Désactivé (Tous les rangs BOS D1)', value: 'DESACTIVE' },
+        ],
+        groupe: '1️⃣ Détermination du Biais',
+      },
+      {
+        cle: 'profondeurPivotD1',
+        label: 'Profondeur Pivot D1 (jours · plateau 2–5)',
+        description: 'Nombre de jours D1 à gauche/droite pour confirmer causalement un swing D1 (défaut validé : 3)',
+        type: 'number',
+        valeurParDefaut: 3,
+        min: 2,
+        max: 5,
+        step: 1,
         groupe: '1️⃣ Détermination du Biais',
       },
       // 🎯 SECTION 2 — Raffinage d'Entrée & Réduction du SL
@@ -6729,6 +6792,67 @@ return {
         step: 1,
         groupe: '2️⃣ Raffinage Entrée & R:R',
       },
+      {
+        cle: 'filtreAutorouteFvg',
+        label: '🛣️ Filtre Autoroute FVG (OverMitigation)',
+        description:
+          'Vérifie le nombre de FVG opposés non comblés dans le couloir Entrée ➔ TP (validé 26 ans : <= 1 obstacle augmente le WR et rend 6/6 paires gagnantes en OOS).',
+        type: 'select',
+        valeurParDefaut: 'MAX_1_FVG',
+        options: [
+          { label: '🏆 Autoroute <= 1 FVG obstacle (Recommandé · 6/6 paires OOS)', value: 'MAX_1_FVG' },
+          { label: '🎯 Autoroute 0 FVG Strict (WR & PF max)', value: 'STRICT_0_FVG' },
+          { label: 'Désactivé (Tous les couloirs)', value: 'DESACTIVE' },
+        ],
+        groupe: '2️⃣ Raffinage Entrée & R:R',
+      },
+      {
+        cle: 'lookbackFvgH4',
+        label: 'Historique FVG couloir (bougies H4 · plateau 40–200)',
+        description: 'Nombre de bougies H4 analysées pour repérer les FVG non comblés entre l\'entrée et le TP (défaut : 100)',
+        type: 'number',
+        valeurParDefaut: 100,
+        min: 40,
+        max: 200,
+        step: 10,
+        groupe: '2️⃣ Raffinage Entrée & R:R',
+      },
+      {
+        cle: 'filtreMaturiteLtf',
+        label: '🧬 Filtre Maturité LTF (Wyckoff sous BOS H4)',
+        description:
+          'Validé sur 26 ans (CAL + OOS) : exige un Secondary Test Wyckoff en H1 (Micro-W / Micro-M) sous le 1er BOS H4 (WR 38.4%, PF 1.50, +136.7R avec Autoroute <= 1 FVG).',
+        type: 'select',
+        valeurParDefaut: 'WYCKOFF_MICRO_W_H1',
+        options: [
+          { label: '🏆 Wyckoff Micro-W H1 (Recommandé · WR 38.4% · PF 1.50)', value: 'WYCKOFF_MICRO_W_H1' },
+          { label: '🔀 Hybride Overmitigation >= 50% (WR 36.4% · 825 trades)', value: 'HYBRIDE_OVERMITIGATION_50' },
+          { label: 'Désactivé (1er BOS H4 standard)', value: 'DESACTIVE' },
+        ],
+        groupe: '2️⃣ Raffinage Entrée & R:R',
+      },
+      {
+        cle: 'fenetreMicroWHeures',
+        label: 'Fenêtre Micro-W H1 (heures · plateau 10–24h)',
+        description: 'Profondeur horaire de recherche du 1er creux/sommet avant le Secondary Test H1 (défaut : 16h)',
+        type: 'number',
+        valeurParDefaut: 16,
+        min: 10,
+        max: 24,
+        step: 2,
+        groupe: '2️⃣ Raffinage Entrée & R:R',
+      },
+      {
+        cle: 'toleranceMicroWAtr',
+        label: 'Tolérance Micro-W (multiple ATR H1 · plateau 0.8–3.0)',
+        description: 'Écart maximal autorisé entre le 1er et le 2e creux/sommet en ATR H1 (défaut : 1.2)',
+        type: 'number',
+        valeurParDefaut: 1.2,
+        min: 0.8,
+        max: 3.0,
+        step: 0.1,
+        groupe: '2️⃣ Raffinage Entrée & R:R',
+      },
       // ⚔️ SECTION 3 — Gestion Pendant la Guerre
       {
         cle: 'rrCibleD1',
@@ -6780,6 +6904,25 @@ return {
         groupe: '4️⃣ Visuel & Frais Courtier',
       },
       {
+        cle: 'afficherZoneFusee',
+        label: '⚡ Surligner le Sprint Réel (20% ➔ 80% du TP)',
+        description: 'Encadre en doré uniquement le vrai segment d\'accélération (20% -> 80% du TP) et marque les bougies chocs majeures (>= 25% du TP et >= 3× ATR)',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: '4️⃣ Visuel & Frais Courtier',
+      },
+      {
+        cle: 'margeZoneFuseePourcent',
+        label: 'Marge de tolérance Zone Fusée (%)',
+        description: 'Ajoute une marge de confort à la durée attendue de la fusée (défaut : +25 %)',
+        type: 'number',
+        valeurParDefaut: 25,
+        min: 0,
+        max: 100,
+        step: 5,
+        groupe: '4️⃣ Visuel & Frais Courtier',
+      },
+      {
         cle: 'afficherSignauxMacro',
         label: 'Afficher les Étiquettes de Biais (Section 1)',
         type: 'boolean',
@@ -6798,13 +6941,14 @@ return {
     misAJourLe: '2026-12-09T00:00:00.000Z',
     code: `return {
   calculer: function(contexte) {
-    const { bougies, parametres, timeframe, paire } = contexte;
+    const { bougies, parametres, timeframe, paire, donneesM1 } = contexte;
     if (!bougies || bougies.length < 30) return { donnees: {}, primitives: {} };
 
     const res = calculerBot1MacroFractal(bougies, {
       ...parametres,
       chartTimeframe: timeframe,
       paireSymbole: paire,
+      donneesM1Optionnelles: donneesM1,
     });
 
     return {
@@ -6951,6 +7095,201 @@ return {
     };
   }
 };`
+  },
+  {
+    id: 'script-mini-bos-sweep-choch',
+    nom: '⚡ Mini-BOS après Sweep (CHoCH H1 MTF)',
+    description:
+      'Détecte les prises de liquidité (Sweep BSL / SSL) sur le graphique courant (ex: H4), puis cherche immédiatement le Mini-BOS / CHoCH en H1 (ou M30/M15/Actuel) et le projette sur le graphique avec badge de violence ATR (🔥). 100 % causal et compatible Bar-Replay.',
+    auteur: 'TradeLog Quant',
+    version: '1.1.0',
+    type: 'overlay',
+    actif: false,
+    visibleSurGraphique: false,
+    collecteActive: true,
+    parametres: {
+      timeframeChoch: 'H1',
+      profondeurLiquidite: 5,
+      maxBougiesSweep: 5,
+      exigerReintegrationSweep: false,
+      profondeurMicroStructure: 2,
+      delaiMaxMiniBos: 24,
+      ratioCorpsMinATR: 0,
+      ratioCorpsRangeMin: 0,
+      seuilBadgeViolentATR: 1.2,
+      activerAchat: true,
+      activerVente: true,
+      maxLookbackBars: 1000,
+      afficherLigneLiquidite: true,
+      afficherZoneSweep: true,
+      afficherLabelDetaille: true,
+    },
+    definitionsVariables: [
+      {
+        cle: 'timeframeChoch',
+        label: '⏱️ Timeframe de recherche du CHoCH (après Sweep)',
+        description: 'Dès qu\'un Sweep BSL/SSL est détecté sur le graphique (ex: H4), cherche le CHoCH dans cette unité de temps',
+        type: 'select',
+        valeurParDefaut: 'H1',
+        options: [
+          { label: 'H1 (Recommandé sur H4)', value: 'H1' },
+          { label: 'M30', value: 'M30' },
+          { label: 'M15', value: 'M15' },
+          { label: 'Même Timeframe que le graphique', value: 'ACTUEL' },
+        ],
+        groupe: 'Multi-Timeframe (MTF)',
+      },
+      {
+        cle: 'profondeurLiquidite',
+        label: '💧 Sensibilité Pivots de Liquidité (SSL / BSL)',
+        description: 'Nombre de bougies gauche/droite (sur le graphique HTF) pour valider un creux ou sommet à balayer',
+        type: 'number',
+        valeurParDefaut: 5,
+        min: 2,
+        max: 15,
+        step: 1,
+        groupe: 'Prise de Liquidité (Sweep)',
+      },
+      {
+        cle: 'maxBougiesSweep',
+        label: 'Durée max du Sweep (bougies HTF hors niveau)',
+        description: 'Nombre maximum de bougies HTF autorisées au-delà du niveau balayé avant invalidation',
+        type: 'number',
+        valeurParDefaut: 5,
+        min: 1,
+        max: 15,
+        step: 1,
+        groupe: 'Prise de Liquidité (Sweep)',
+      },
+      {
+        cle: 'exigerReintegrationSweep',
+        label: 'Exiger réintégration du niveau balayé',
+        description: 'Si activé, le prix doit clôturer de retour du bon côté du niveau SSL/BSL avant ou lors du CHoCH',
+        type: 'boolean',
+        valeurParDefaut: false,
+        groupe: 'Prise de Liquidité (Sweep)',
+      },
+      {
+        cle: 'profondeurMicroStructure',
+        label: '⚡ Sensibilité Micro-Structure CHoCH (en bougies H1/LTF)',
+        description: 'Nombre de bougies gauche/droite en H1 pour repérer le micro-pivot à casser juste après le Sweep',
+        type: 'number',
+        valeurParDefaut: 2,
+        min: 1,
+        max: 6,
+        step: 1,
+        groupe: 'Mini-BOS / CHoCH',
+      },
+      {
+        cle: 'delaiMaxMiniBos',
+        label: 'Délai max Sweep ➔ CHoCH (en bougies H1/LTF)',
+        description: 'Nombre maximum de bougies H1 entre le Sweep et la cassure CHoCH (24 bougies H1 = 24 heures = 6 bougies H4)',
+        type: 'number',
+        valeurParDefaut: 24,
+        min: 2,
+        max: 60,
+        step: 2,
+        groupe: 'Mini-BOS / CHoCH',
+      },
+      {
+        cle: 'ratioCorpsMinATR',
+        label: '🔥 Filtre Violence Mini (Corps / ATR)',
+        description: '0 = afficher tous les CHoCH ; ex: 1.0 ou 1.2 pour ne garder que les cassures violentes',
+        type: 'number',
+        valeurParDefaut: 0,
+        min: 0,
+        max: 3.0,
+        step: 0.1,
+        groupe: 'Filtre Violence & Qualité',
+      },
+      {
+        cle: 'ratioCorpsRangeMin',
+        label: 'Filtre Netteté Mini (Corps / Range)',
+        description: '0 = tout afficher ; ex: 0.65 pour exiger une bougie pleine sans grosse mèche de rejet',
+        type: 'number',
+        valeurParDefaut: 0,
+        min: 0,
+        max: 0.95,
+        step: 0.05,
+        groupe: 'Filtre Violence & Qualité',
+      },
+      {
+        cle: 'seuilBadgeViolentATR',
+        label: 'Seuil Badge 🔥 Violent (× ATR)',
+        description: 'Met en surbrillance 🔥 les Mini-BOS dont le corps dépasse ce multiple d\'ATR',
+        type: 'number',
+        valeurParDefaut: 1.2,
+        min: 0.5,
+        max: 3.0,
+        step: 0.1,
+        groupe: 'Filtre Violence & Qualité',
+      },
+      {
+        cle: 'activerAchat',
+        label: '🟢 Activer CHoCH Haussiers (Sweep SSL)',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Affichage & Directions',
+      },
+      {
+        cle: 'activerVente',
+        label: '🔴 Activer CHoCH Baissiers (Sweep BSL)',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Affichage & Directions',
+      },
+      {
+        cle: 'afficherLigneLiquidite',
+        label: 'Tracer la ligne pointillée du Sweep (SSL/BSL)',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Affichage & Directions',
+      },
+      {
+        cle: 'afficherZoneSweep',
+        label: 'Afficher la zone translucide du Sweep',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Affichage & Directions',
+      },
+      {
+        cle: 'afficherLabelDetaille',
+        label: 'Afficher le TF et la force (× ATR) sur les badges',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Affichage & Directions',
+      },
+      {
+        cle: 'maxLookbackBars',
+        label: 'Historique analysé (bougies HTF)',
+        type: 'number',
+        valeurParDefaut: 1000,
+        min: 100,
+        max: 5000,
+        step: 100,
+        groupe: 'Affichage & Directions',
+      },
+    ],
+    creeLe: '2026-12-09T00:00:00.000Z',
+    misAJourLe: '2026-12-09T00:00:00.000Z',
+    code: `return {
+  calculer: function(contexte) {
+    const { bougies, parametres, donneesM1, timeframe } = contexte;
+    if (!bougies || bougies.length < 20) return { donnees: {}, primitives: {} };
+
+    const res = calculerMiniBosSweepChoch(bougies, {
+      ...(parametres || {}),
+      donneesM1: donneesM1,
+      chartTimeframe: timeframe,
+    });
+
+    return {
+      donnees: res,
+      primitives: res.primitives,
+      typeSpecial: 'mini-bos-sweep-choch'
+    };
+  }
+};`
   }
 ];
 
@@ -7090,9 +7429,11 @@ export function convertirScriptTypeScriptEnJavaScript(codeTS: string): string {
     } else if (js.includes('calculerOrderBlocksProtegesVagues')) {
       js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerOrderBlocksProtegesVagues(contexte.bougies, { ...contexte.parametres, chartTimeframe: contexte.timeframe, paireSymbole: contexte.paire });\n  }\n};\n`;
     } else if (js.includes('calculerBot1MacroFractal')) {
-      js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerBot1MacroFractal(contexte.bougies, { ...contexte.parametres, chartTimeframe: contexte.timeframe, paireSymbole: contexte.paire });\n  }\n};\n`;
+      js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerBot1MacroFractal(contexte.bougies, { ...contexte.parametres, chartTimeframe: contexte.timeframe, paireSymbole: contexte.paire, donneesM1Optionnelles: contexte.donneesM1 });\n  }\n};\n`;
     } else if (js.includes('calculerBot2PortefeuillePrix')) {
       js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerBot2PortefeuillePrix(contexte.bougies, { ...contexte.parametres, chartTimeframe: contexte.timeframe, paireSymbole: contexte.paire });\n  }\n};\n`;
+    } else if (js.includes('calculerMiniBosSweepChoch')) {
+      js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerMiniBosSweepChoch(contexte.bougies, { ...contexte.parametres, donneesM1: contexte.donneesM1, chartTimeframe: contexte.timeframe });\n  }\n};\n`;
     } else if (js.includes('calculerShvedBrokenSRMTF')) {
       js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerShvedBrokenSRMTF(contexte.bougies, { ...contexte.parametres, donneesM1: contexte.donneesM1, chartTimeframe: contexte.timeframe });\n  }\n};\n`;
     } else if (js.includes('calculerLiquidationSweepCombo')) {
@@ -7197,6 +7538,10 @@ export function recupererIndicateursStockes(): IndicatorScript[] {
         }
 
         // 🔄 Migration automatique des valeurs par défaut de l'indicateur Sandbox Doji Shved Plage
+        if (s.id === 'script-mini-bos-sweep-choch' && paramsMigres.delaiMaxMiniBos === 10) {
+          paramsMigres.delaiMaxMiniBos = 24;
+          aModifieAuVol = true;
+        }
         if (s.id === 'script-sandbox-doji-shved-plage') {
           if (paramsMigres.periodeATR === 15) {
             paramsMigres.periodeATR = 2;
@@ -7281,13 +7626,65 @@ export function recupererIndicateursStockes(): IndicatorScript[] {
           aModifieAuVol = true;
         }
 
-        // 🔄 Migration unique v1.x -> v2.0.0 pour Bot 1 Macro-Fractal (architecture 4 sections + défauts optimisés)
-        if (s.id === 'script-bot1-macro-fractal' && (!s.version || s.version === '1.0.0' || s.version === '1.1.0')) {
-          paramsMigres.modeEntreeGroupe1 = 'MICRO_RETEST_25_TP25R';
-          paramsMigres.modeEntreeGroupe2 = 'FRACTIONNE_50_OB';
-          paramsMigres.fenetreRechercheJours = 5;
-          paramsMigres.fenetreRechercheVixJours = 1;
-          paramsMigres.dureeMaxTradeVixJours = 10;
+        // 🔄 Migration unique v1.0.0 -> v1.1.0 pour UOP (ZigZag Adaptatif ATR)
+        if (s.id === 'script-unmitigated-overlap-profile' && (!s.version || s.version === '1.0.0')) {
+          if (paramsMigres.modeZigZag === undefined) {
+            paramsMigres.modeZigZag = 'ADAPTATIF_ATR';
+          }
+          if (paramsMigres.multiplicateurAtrZigZag === undefined) {
+            paramsMigres.multiplicateurAtrZigZag = 1.5;
+          }
+          aModifieAuVol = true;
+        }
+
+        // 🔄 Migration unique v1.x / v2.0 / v2.1 / v2.2 / v2.3 -> v2.4.0 pour Bot 1 Macro-Fractal (+ Maturité Wyckoff Micro-W H1)
+        if (
+          s.id === 'script-bot1-macro-fractal' &&
+          (!s.version ||
+            s.version === '1.0.0' ||
+            s.version === '1.1.0' ||
+            s.version === '2.0.0' ||
+            s.version === '2.1.0' ||
+            s.version === '2.2.0' ||
+            s.version === '2.3.0')
+        ) {
+          if (!s.version || s.version === '1.0.0' || s.version === '1.1.0') {
+            paramsMigres.modeEntreeGroupe1 = 'MICRO_RETEST_25_TP25R';
+            paramsMigres.modeEntreeGroupe2 = 'FRACTIONNE_50_OB';
+            paramsMigres.fenetreRechercheJours = 5;
+            paramsMigres.fenetreRechercheVixJours = 1;
+            paramsMigres.dureeMaxTradeVixJours = 10;
+          }
+          if (paramsMigres.afficherZoneFusee === undefined) {
+            paramsMigres.afficherZoneFusee = true;
+          }
+          if (paramsMigres.margeZoneFuseePourcent === undefined) {
+            paramsMigres.margeZoneFuseePourcent = 25;
+          }
+          if (paramsMigres.filtreStructureBosD1 === undefined) {
+            paramsMigres.filtreStructureBosD1 = 'EXCLURE_ALIGNE_BOS2_PLUS';
+          }
+          if (paramsMigres.profondeurPivotD1 === undefined) {
+            paramsMigres.profondeurPivotD1 = 3;
+          }
+          if (paramsMigres.filtreAutorouteFvg === undefined) {
+            paramsMigres.filtreAutorouteFvg = 'MAX_1_FVG';
+          }
+          if (paramsMigres.lookbackFvgH4 === undefined) {
+            paramsMigres.lookbackFvgH4 = 100;
+          }
+          if (paramsMigres.filtreMaturiteLtf === undefined) {
+            paramsMigres.filtreMaturiteLtf = 'WYCKOFF_MICRO_W_H1';
+          }
+          if (paramsMigres.fenetreMicroWHeures === undefined) {
+            paramsMigres.fenetreMicroWHeures = 16;
+          }
+          if (paramsMigres.toleranceMicroWAtr === undefined) {
+            paramsMigres.toleranceMicroWAtr = 1.2;
+          }
+          if (paramsMigres.seuilHybrideOvermitigationPct === undefined) {
+            paramsMigres.seuilHybrideOvermitigationPct = 50;
+          }
           aModifieAuVol = true;
         }
 
@@ -7470,6 +7867,7 @@ function recupererConstructeurScript(codeScript: string): Function {
       'calculerOrderBlocksProtegesVagues',
       'calculerBot1MacroFractal',
       'calculerBot2PortefeuillePrix',
+      'calculerMiniBosSweepChoch',
       codeScript
     );
     cacheFonctionsScripts.set(codeScript, fn);
@@ -7530,7 +7928,8 @@ export function evaluerIndicateurScript(
       calculerLiquidationReintegrationLTF,
       calculerOrderBlocksProtegesVagues,
       calculerBot1MacroFractal,
-      calculerBot2PortefeuillePrix
+      calculerBot2PortefeuillePrix,
+      calculerMiniBosSweepChoch
     );
 
     // 2️⃣ Si le script expose une méthode calculer()

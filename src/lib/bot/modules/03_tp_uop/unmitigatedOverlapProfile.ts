@@ -136,11 +136,15 @@ export interface TPOptimalUOP {
   debug?: DebugTPOptimal;          // Données de debug (rempli uniquement si afficherDebugTP=true)
 }
 
+export type ModeZigZagUOP = 'ADAPTATIF_ATR' | 'FIXE';
+
 /**
  * Options de configuration du Profil de Chevauchement Non-Mitigué (UOP)
  */
 export interface OptionsUOP {
   // ─── 📐 Contrôle Externe de la Structure ZigZag ─────────────────────────────
+  modeZigZag?: ModeZigZagUOP;     // 'ADAPTATIF_ATR' (s'adapte à la volatilité) ou 'FIXE' (depth en bougies)
+  multiplicateurAtrZigZag?: number;// Seuil de retournement en multiple d'ATR 14 (défaut validé : 1.5)
   zigzagDepth?: number;           // Sensibilité des pivots ZigZag (barres avant/après, défaut: 8)
   zigzagDeviation?: number;       // Déviation minimale en points de prix (défaut: 0)
   zigzagBackstep?: number;        // Écart minimum en barres entre deux pivots (défaut: 3)
@@ -205,6 +209,142 @@ export interface ResultatUOP {
 }
 
 // ─── 📐 Détection Avancée des Pivots ZigZag ───────────────────────────────────
+
+/**
+ * Détecte les pivots ZigZag de manière ADAPTATIVE selon la volatilité (ATR 14).
+ * Au lieu d'imposer une profondeur fixe en nombre de bougies (trop lente en tendance
+ * ou trop nerveuse en range), un nouveau pivot est validé dès que le prix recule
+ * d'au moins `multiplicateurAtr × ATR(14)` depuis l'extrême courant.
+ *
+ * Exemple :
+ * const pivots = detecterPivotsZigZagAdaptatifAtr(bougies, { multiplicateurAtr: 1.5 });
+ */
+export function detecterPivotsZigZagAdaptatifAtr(
+  bougies: Bougie[],
+  options: {
+    multiplicateurAtr?: number;
+    inclureVagueCourante?: boolean;
+    lookbackBars?: number;
+  } = {}
+): PointZigZag[] {
+  const multAtr = Math.max(0.5, Number(options.multiplicateurAtr ?? 1.5));
+  const inclureVagueCourante = options.inclureVagueCourante !== false;
+  const lookbackBars = options.lookbackBars ?? 500;
+
+  const totalBars = bougies.length;
+  if (totalBars < 16) return [];
+
+  // 1️⃣ Calcul linéaire de l'ATR 14 (Wilder) pour calibrer dynamiquement chaque vague
+  const atr = new Array<number>(totalBars).fill(0);
+  for (let i = 0; i < totalBars; i++) {
+    const b = bougies[i];
+    if (i === 0) {
+      atr[0] = Math.max(0, b.high - b.low);
+    } else {
+      const prev = bougies[i - 1];
+      const tr = Math.max(
+        b.high - b.low,
+        Math.abs(b.high - prev.close),
+        Math.abs(b.low - prev.close)
+      );
+      atr[i] = i < 14 ? (atr[i - 1] * i + tr) / (i + 1) : (atr[i - 1] * 13 + tr) / 14;
+    }
+  }
+
+  // 2️⃣ Parcours causal des bougies dans la fenêtre d'observation
+  const debut = Math.max(14, totalBars - lookbackBars);
+  const pivots: PointZigZag[] = [];
+  let direction: 1 | -1 | 0 = 0; // +1 cherche un sommet, -1 cherche un creux
+  let extremePrix = bougies[debut].close;
+  let extremeIdx = debut;
+
+  for (let i = debut + 1; i < totalBars; i++) {
+    const b = bougies[i];
+    const seuilRetournement = Math.max(1e-6, atr[i] * multAtr);
+
+    if (direction === 0) {
+      if (b.high - extremePrix >= seuilRetournement) {
+        pivots.push({
+          prix: bougies[debut].low,
+          temps: bougies[debut].time,
+          index: debut,
+          estHaut: false,
+        });
+        direction = 1;
+        extremePrix = b.high;
+        extremeIdx = i;
+      } else if (extremePrix - b.low >= seuilRetournement) {
+        pivots.push({
+          prix: bougies[debut].high,
+          temps: bougies[debut].time,
+          index: debut,
+          estHaut: true,
+        });
+        direction = -1;
+        extremePrix = b.low;
+        extremeIdx = i;
+      }
+    } else if (direction === 1) {
+      if (b.high > extremePrix) {
+        extremePrix = b.high;
+        extremeIdx = i;
+      } else if (extremePrix - b.low >= seuilRetournement) {
+        pivots.push({
+          prix: extremePrix,
+          temps: bougies[extremeIdx].time,
+          index: extremeIdx,
+          estHaut: true,
+        });
+        direction = -1;
+        extremePrix = b.low;
+        extremeIdx = i;
+      }
+    } else {
+      if (b.low < extremePrix) {
+        extremePrix = b.low;
+        extremeIdx = i;
+      } else if (b.high - extremePrix >= seuilRetournement) {
+        pivots.push({
+          prix: extremePrix,
+          temps: bougies[extremeIdx].time,
+          index: extremeIdx,
+          estHaut: false,
+        });
+        direction = 1;
+        extremePrix = b.high;
+        extremeIdx = i;
+      }
+    }
+  }
+
+  // 3️⃣ Ajout de l'extrême actif et connexion de la vague courante jusqu'à la dernière bougie
+  if (direction !== 0 && pivots.length > 0) {
+    const dernier = pivots[pivots.length - 1];
+    if (extremeIdx > dernier.index) {
+      pivots.push({
+        prix: extremePrix,
+        temps: bougies[extremeIdx].time,
+        index: extremeIdx,
+        estHaut: direction === 1,
+      });
+    }
+
+    if (inclureVagueCourante) {
+      const idxFin = totalBars - 1;
+      const fin = pivots[pivots.length - 1];
+      if (idxFin > fin.index) {
+        pivots.push({
+          prix: bougies[idxFin].close,
+          temps: bougies[idxFin].time,
+          index: idxFin,
+          estHaut: !fin.estHaut,
+        });
+      }
+    }
+  }
+
+  return pivots;
+}
 
 /**
  * Détecte les pivots ZigZag avec contrôle externe complet :
@@ -966,6 +1106,8 @@ export function calculerUnmitigatedOverlapProfile(
   const primitives: VisualPrimitives = { boites: [], lignes: [], labels: [] };
 
   const {
+    modeZigZag = 'FIXE',
+    multiplicateurAtrZigZag = 1.5,
     zigzagDepth = 8,
     zigzagDeviation = 0,
     zigzagBackstep = 3,
@@ -999,14 +1141,21 @@ export function calculerUnmitigatedOverlapProfile(
 
   const step = determinerStepPrix(bougies, priceStep);
 
-  // 1️⃣ Détection des pivots ZigZag avec prise en compte de la vague courante et des paramètres de contrôle
-  const pivots = detecterPivotsZigZagAvance(bougies, {
-    depth: zigzagDepth,
-    deviation: zigzagDeviation,
-    backstep: zigzagBackstep,
-    inclureVagueCourante,
-    lookbackBars,
-  });
+  // 1️⃣ Détection des pivots ZigZag (Adaptatif ATR ou Classique Fixe)
+  const pivots =
+    modeZigZag === 'ADAPTATIF_ATR'
+      ? detecterPivotsZigZagAdaptatifAtr(bougies, {
+          multiplicateurAtr: multiplicateurAtrZigZag,
+          inclureVagueCourante,
+          lookbackBars,
+        })
+      : detecterPivotsZigZagAvance(bougies, {
+          depth: zigzagDepth,
+          deviation: zigzagDeviation,
+          backstep: zigzagBackstep,
+          inclureVagueCourante,
+          lookbackBars,
+        });
 
   const vagues: VagueOverlapProfile[] = [];
   const niveauxOuverts: NiveauOuvertUOP[] = [];
