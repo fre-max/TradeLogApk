@@ -6,8 +6,18 @@ import {
   calculerStructureBosD1Causale,
   compterObstaclesFvgCouloir,
   executerSimulationBot1MacroFractal,
+  verifierMaturiteLigneDepart3Bougies,
   verifierMaturiteWyckoffMicroWH1,
 } from '../favoris/bot1MacroFractal';
+import { executerVersionBot1, PRESETS_VERSIONS_BOT1 } from '../favoris/bot1_versions';
+import {
+  calculerBassinOvermitigationCumuleeEtPivots,
+  calculerBot3LigneDepartUop,
+  executerSimulationBot3LigneDepartUop,
+  mesurerBoiteLigneDepart3Bougies,
+  resoudreProfilBot3,
+} from '../favoris/bot3LigneDepartUop';
+import { executerVersionBot3, PRESETS_VERSIONS_BOT3 } from '../favoris/bot3_versions';
 import {
   calculerUnmitigatedOverlapProfile,
   detecterPivotsZigZagAdaptatifAtr,
@@ -463,5 +473,272 @@ describe('Bot 1 (Macro-Fractal) & Bot 2 (Portefeuille Prix)', () => {
     expect(rapDD.totalTrades).toBe(rapFixe.totalTrades);
     expect(rapPertes.totalTrades).toBe(rapFixe.totalTrades);
     expect(rapDD.maxDrawdownPourcentage).toBeLessThanOrEqual(rapFixe.maxDrawdownPourcentage);
+  });
+
+  it('valide Bot 3 (Ligne de Départ 3B + UOP), ses profils Cadence/Sniper et son exécution dans indicatorEngine', () => {
+    // 1️⃣ Test géométrique pur : 3 bougies identiques au même prix -> Overlap ~100 %, Ratio Taille = 1.0
+    const bougiesTest: Bougie[] = [];
+    for (let i = 0; i < 15; i++) {
+      const base = 1.1000;
+      bougiesTest.push({
+        time: 1700000000 + i * 14400,
+        open: base,
+        high: base + 0.0020,
+        low: base - 0.0020,
+        close: i % 2 === 0 ? base + 0.0010 : base - 0.0010,
+      });
+    }
+    const ld = mesurerBoiteLigneDepart3Bougies(bougiesTest, 0.0040, 14, 3);
+    expect(ld).not.toBeNull();
+    expect(ld!.ratioTailleMaxMin).toBeCloseTo(1.0, 2);
+    expect(ld!.ratioStagnation).toBeCloseTo(1.0, 2);
+    expect(ld!.overlapPourcent).toBeGreaterThanOrEqual(99);
+
+    // 2️⃣ Vérifie les 3 profils (Cadence Retest Limite par défaut vs Sniper)
+    const pCadence = resoudreProfilBot3({ profilStrategie: 'CADENCE_RETEST_LIMITE' });
+    const pSniper = resoudreProfilBot3({ profilStrategie: 'SNIPER_CHIRURGICAL' });
+    expect(pCadence.modeExecution).toBe('RETEST_LIMITE_BORD');
+    expect(pCadence.exigerPurgeBos).toBe(false);
+    expect(pSniper.exigerPurgeBos).toBe(true);
+    expect(pSniper.seuilOverlapPct).toBeGreaterThan(pCadence.seuilOverlapPct);
+
+    // 3️⃣ Exécution complète Bot 3 + Sandbox indicatorEngine
+    const bougiesH4 = genererBougiesH4Historiques('2023-01-01T00:00:00Z', 160, 1.08);
+    const resBot3 = calculerBot3LigneDepartUop(bougiesH4, {
+      paireSymbole: 'EURUSD',
+      profilStrategie: 'CADENCE_RETEST_LIMITE',
+      spreadFraisPips: 1.0,
+    });
+    expect(resBot3.primitives.labels?.length ?? 0).toBeGreaterThan(0);
+
+    const rapportBot3 = executerSimulationBot3LigneDepartUop(bougiesH4, {
+      paire: 'EURUSD',
+      capitalInitial: 10000,
+      risquePourcent: 1.0,
+      spreadPips: 1.0,
+    });
+    expect(rapportBot3.botId).toBe('bot-3-ligne-depart-uop');
+    expect(rapportBot3.capitalInitial).toBe(10000);
+
+    const scriptBot3 = INDICATEURS_PAR_DEFAUT.find((s) => s.id === 'script-bot3-ligne-depart-uop');
+    expect(scriptBot3).toBeDefined();
+    const evalBot3 = evaluerIndicateurScript(scriptBot3!.code, {
+      bougies: bougiesH4,
+      timeframe: '4h',
+      paire: 'EURUSD',
+      parametres: scriptBot3!.parametres,
+    });
+    expect(evalBot3).not.toBeNull();
+    expect(evalBot3?.primitives?.labels?.length ?? 0).toBeGreaterThan(0);
+  });
+
+  it('valide Bot 1 v2.5 (Ligne de Départ 3B) et l\'historique des versions (v2.2 -> v2.5)', () => {
+    // 1️⃣ Détection causale de la Ligne de Départ 3 Bougies suivie d'une cassure haussière
+    const serie: Bougie[] = [];
+    for (let i = 0; i < 12; i++) {
+      const estCassure = i === 11;
+      serie.push({
+        time: 1700000000 + i * 3600,
+        open: estCassure ? 1.1010 : 1.1000,
+        high: estCassure ? 1.1045 : 1.1020,
+        low: estCassure ? 1.1005 : 1.0980,
+        close: estCassure ? 1.1040 : 1.1005,
+      });
+    }
+    const atr = new Array<number>(serie.length).fill(0.0040);
+    const ldMat = verifierMaturiteLigneDepart3Bougies(serie, atr, 11, true, 35);
+    expect(ldMat).not.toBeNull();
+    expect(ldMat!.overlapPct).toBeGreaterThanOrEqual(90);
+
+    // 2️⃣ Toutes les versions archivées de Bot 1 s'exécutent proprement
+    expect(Object.keys(PRESETS_VERSIONS_BOT1)).toEqual([
+      'v2.2',
+      'v2.3',
+      'v2.4',
+      'v2.5',
+      'v2.5-cadence',
+      'v2.6-carpet',
+    ]);
+    const bougiesH4 = genererBougiesH4Historiques('2023-01-01T00:00:00Z', 120, 1.08);
+    const resV24 = executerVersionBot1('v2.4', bougiesH4, { paireSymbole: 'EURUSD' });
+    const resV25 = executerVersionBot1('v2.5', bougiesH4, { paireSymbole: 'EURUSD' });
+    const resV25Cad = executerVersionBot1('v2.5-cadence', bougiesH4, { paireSymbole: 'EURUSD' });
+    const resV26Carp = executerVersionBot1('v2.6-carpet', bougiesH4, { paireSymbole: 'EURUSD' });
+    expect(resV25.trades.length).toBeGreaterThanOrEqual(resV24.trades.length);
+    expect(resV25Cad.primitives.labels?.length ?? 0).toBeGreaterThan(0);
+    expect(resV26Carp.statistiques).toBeDefined();
+  });
+
+  it('valide Bot 3 v1.1 (Bassin Overmitigation Cumulée, TP Pivot Intact, Sécurité FVG, Ligne Départ H1 et bot3_versions)', () => {
+    // 1️⃣ Bassin multi-vagues avec pull-back interne : l'Overmitigation Cumulée NE DOIT PAS s'effacer à 1 ATR !
+    const t0 = 1705000000;
+    const serieBassin: Bougie[] = [];
+    // Construit 65 bougies H4 qui travaillent intensément tout le couloir [1.0800 .. 1.0960] avec plusieurs allers-retours
+    // et laissent un Sommet Intact net à 1.0955 (à l'index 20), avant de se stabiliser vers 1.0810
+    for (let i = 0; i < 65; i++) {
+      let centre = 1.0880 + Math.sin(i / 3.2) * 0.0060;
+      if (i === 20) centre = 1.0940; // Sommet majeur intact D5
+      if (i > 20) centre = Math.min(centre, 1.0932); // Ne dépasse plus jamais le high de idx 20
+      if (i >= 60) centre = 1.0812; // Compression basse finale près de l'entrée
+      serieBassin.push({
+        time: t0 + i * 14400,
+        open: Number((centre - 0.0008).toFixed(5)),
+        high: Number((i === 20 ? 1.0955 : centre + 0.0018).toFixed(5)),
+        low: Number((centre - 0.0018).toFixed(5)),
+        close: Number((centre + 0.0006).toFixed(5)),
+      });
+    }
+    const atr = new Array<number>(serieBassin.length).fill(0.0030);
+
+    const bassin = calculerBassinOvermitigationCumuleeEtPivots(
+      serieBassin,
+      atr,
+      64,
+      1,
+      1.0815,
+      1.0780,
+      2.4,
+      60
+    );
+    // Toute la jambe travaillée (~4.5 ATR) est bien détectée malgré les multiples sous-vagues revisitées
+    expect(bassin.tailleBassinAtr).toBeGreaterThanOrEqual(3.8);
+    expect(bassin.pivotsIntacts.length).toBeGreaterThan(0);
+    // Le dernier pivot intact correspond au sommet 1.0955 (avec la marge de sécurité -0.05 ATR)
+    expect(bassin.prixFinBassin).toBeCloseTo(1.0955, 3);
+
+    // 2️⃣ Toutes les versions archivées de Bot 3 (v1.0 et v1.1 + mode Fractal H1) s'exécutent proprement
+    expect(Object.keys(PRESETS_VERSIONS_BOT3)).toEqual([
+      'v1.0-cadence',
+      'v1.0-sniper',
+      'v1.1-cadence-om',
+      'v1.1-carpet-om',
+      'v1.1-sniper-om',
+      'v1.1-fractal-h1',
+      'v1.1-plein-bassin',
+    ]);
+
+    const bougiesH4 = genererBougiesH4Historiques('2023-01-01T00:00:00Z', 160, 1.08);
+    const bougiesH1 = bougiesH4.flatMap((b) => {
+      const tb = Number(b.time);
+      const mid = (b.open + b.close) / 2;
+      return [
+        { time: tb, open: b.open, high: Math.max(b.open, mid) + 0.0004, low: Math.min(b.open, mid) - 0.0004, close: mid },
+        { time: tb + 3600, open: mid, high: mid + 0.0004, low: mid - 0.0004, close: mid },
+        { time: tb + 7200, open: mid, high: mid + 0.0004, low: mid - 0.0004, close: mid },
+        { time: tb + 10800, open: mid, high: Math.max(mid, b.close) + 0.0005, low: Math.min(mid, b.close) - 0.0004, close: b.close },
+      ];
+    });
+
+    const resV10 = executerVersionBot3('v1.0-cadence', bougiesH4, {
+      paireSymbole: 'EURUSD',
+      bougiesH1Optionnelles: bougiesH1,
+    });
+    const resV11 = executerVersionBot3('v1.1-cadence-om', bougiesH4, {
+      paireSymbole: 'EURUSD',
+      bougiesH1Optionnelles: bougiesH1,
+    });
+    const resV11H1 = executerVersionBot3('v1.1-fractal-h1', bougiesH4, {
+      paireSymbole: 'EURUSD',
+      bougiesH1Optionnelles: bougiesH1,
+    });
+
+    expect(resV10.primitives.labels?.length ?? 0).toBeGreaterThan(0);
+    expect(resV11.primitives.labels?.length ?? 0).toBeGreaterThan(0);
+    expect(resV11H1.primitives.labels?.length ?? 0).toBeGreaterThan(0);
+  });
+
+  it('valide le moteur Carpet Trailing HTF de Bot 1 (FVG D1, Repli Swing H4 > 48h, Swing H4) et v2.6-carpet', () => {
+    const bougiesH4 = genererBougiesH4Historiques('2023-01-01T00:00:00Z', 420, 1.08);
+
+    const resOff = calculerBot1MacroFractal(bougiesH4, {
+      paireSymbole: 'EURUSD',
+      modeCarpet: 'DESACTIVE',
+      filtreStructureBosD1: 'DESACTIVE',
+      filtreAutorouteFvg: 'DESACTIVE',
+      filtreMaturiteLtf: 'DESACTIVE',
+      modeEntreeGroupe1: 'MICRO_RETEST_25_TP25R',
+    });
+
+    const resFvgD1 = calculerBot1MacroFractal(bougiesH4, {
+      paireSymbole: 'EURUSD',
+      modeCarpet: 'TRAIL_FVG_D1',
+      partCarpetPourcent: 15,
+      filtreStructureBosD1: 'DESACTIVE',
+      filtreAutorouteFvg: 'DESACTIVE',
+      filtreMaturiteLtf: 'DESACTIVE',
+      modeEntreeGroupe1: 'MICRO_RETEST_25_TP25R',
+    });
+
+    const resHybride48 = calculerBot1MacroFractal(bougiesH4, {
+      paireSymbole: 'EURUSD',
+      modeCarpet: 'TRAIL_FVG_D1_REPLI_H4_48H',
+      partCarpetPourcent: 30,
+      filtreStructureBosD1: 'DESACTIVE',
+      filtreAutorouteFvg: 'DESACTIVE',
+      filtreMaturiteLtf: 'DESACTIVE',
+      modeEntreeGroupe1: 'MICRO_RETEST_25_TP25R',
+    });
+
+    const resSwingH4 = calculerBot1MacroFractal(bougiesH4, {
+      paireSymbole: 'EURUSD',
+      modeCarpet: 'TRAIL_SWING_H4',
+      partCarpetPourcent: 20,
+      filtreStructureBosD1: 'DESACTIVE',
+      filtreAutorouteFvg: 'DESACTIVE',
+      filtreMaturiteLtf: 'DESACTIVE',
+      modeEntreeGroupe1: 'MICRO_RETEST_25_TP25R',
+    });
+
+    // Même nombre exact d'entrées car le Carpet n'altère jamais les filtres ni le blocage des nouveaux setups
+    expect(resFvgD1.trades.length).toBe(resOff.trades.length);
+    expect(resHybride48.trades.length).toBe(resOff.trades.length);
+    expect(resSwingH4.trades.length).toBe(resOff.trades.length);
+
+    // Si des gagnants TP1 existent dans cette série, les métadonnées Carpet sont renseignées et les runners BE ne perdent pas plus que 0R + frais
+    const runners = resHybride48.trades.filter((t) => t.origineSortieCarpet !== undefined);
+    for (const t of runners) {
+      expect(t.partCarpetUtiliseePct).toBe(30);
+      expect(t.resultatRunnerR).toBeDefined();
+      expect(Number.isFinite(t.resultatRNet)).toBe(true);
+    }
+
+    // Simulation + Sandbox indicatorEngine avec Carpet + Poche Propulseur Tome 4
+    const rapportCarpet = executerSimulationBot1MacroFractal(bougiesH4, {
+      paire: 'EURUSD',
+      capitalInitial: 10000,
+      parametresBot1: {
+        ...PRESETS_VERSIONS_BOT1['v2.6-carpet'].parametres,
+        partCarpetPourcent: 20,
+      },
+    });
+    const rapportPropG = executerSimulationBot1MacroFractal(bougiesH4, {
+      paire: 'EURUSD',
+      capitalInitial: 10000,
+      parametresBot1: {
+        ...PRESETS_VERSIONS_BOT1['v2.6-carpet'].parametres,
+        modePropulseurTome4: 'SOUPAPE_G_3R_BOOST50',
+      },
+    });
+    const rapportPropC = executerSimulationBot1MacroFractal(bougiesH4, {
+      paire: 'EURUSD',
+      capitalInitial: 10000,
+      parametresBot1: {
+        ...PRESETS_VERSIONS_BOT1['v2.6-carpet'].parametres,
+        modePropulseurTome4: 'PROPULSEUR_C_BOOST50',
+      },
+    });
+    expect(rapportCarpet.capitalInitial).toBe(10000);
+    expect(rapportPropG.totalTrades).toBe(rapportPropC.totalTrades);
+
+    const scriptBot1 = INDICATEURS_PAR_DEFAUT.find((s) => s.id === 'script-bot1-macro-fractal');
+    expect(scriptBot1).toBeDefined();
+    expect(scriptBot1!.parametres.modeCarpet).toBe('TRAIL_FVG_D1_REPLI_H4_48H');
+    const evalBot1 = evaluerIndicateurScript(scriptBot1!.code, {
+      bougies: bougiesH4,
+      timeframe: '4h',
+      paire: 'EURUSD',
+      parametres: scriptBot1!.parametres,
+    });
+    expect(evalBot1).not.toBeNull();
   });
 });

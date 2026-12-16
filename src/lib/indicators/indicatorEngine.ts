@@ -35,6 +35,7 @@ import { calculerLiquidationReintegrationLTF } from './favoris/liquidationReinte
 import { calculerOrderBlocksProtegesVagues } from './favoris/orderBlocksProtegesVagues';
 import { calculerBot1MacroFractal } from './favoris/bot1MacroFractal';
 import { calculerBot2PortefeuillePrix } from './favoris/bot2PortefeuillePrix';
+import { calculerBot3LigneDepartUop } from './favoris/bot3LigneDepartUop';
 import { calculerMiniBosSweepChoch } from './favoris/miniBosSweepChoch';
 import { calculerUnmitigatedVolumeProfile } from './unmitigatedVolumeProfile';
 import { calculerWyckoffPointAndFigure } from './wyckoffPointFigure';
@@ -44,7 +45,7 @@ import { calculerZigZag } from './zigzag';
 const CLE_STORAGE_INDICATEURS = 'tradelog_indicator_scripts_v2';
 const CLE_STORAGE_VERSION_INDICATEURS = 'tradelog_indicators_catalogue_version';
 const CLE_STORAGE_INDICATEURS_SUPPRIMES = 'tradelog_indicators_deleted_ids';
-const VERSION_CATALOGUE_INDICATEURS = '3.54.0';
+const VERSION_CATALOGUE_INDICATEURS = '3.56.0';
 
 /**
  * 5 indicateurs officiels et modulaires pré-installés par défaut.
@@ -6631,11 +6632,11 @@ return {
   },
   {
     id: 'script-bot1-macro-fractal',
-    nom: '🤖 Bot 1 v2.4 — Macro-Fractal (Biais + BOS D1 ➔ Micro-W H1 & Autoroute FVG ➔ Guerre)',
+    nom: '🤖 Bot 1 v2.5 — Macro-Fractal (Biais + BOS D1 ➔ Micro-W / Ligne Départ 3B & Autoroute FVG)',
     description:
-      'Architecture en 4 sections : 1) Détermination du Biais Macro + Filtre Structure BOS D1 -> 2) Raffinage Entrée, Maturité Wyckoff Micro-W H1 (WR 38.4%, PF 1.50, +136.7R sur 26 ans) & Autoroute OverMitigation FVG -> 3) Gestion Pendant la Guerre -> 4) Visuel Sprint & Frais Courtier.',
+      'Architecture en 4 sections : 1) Détermination du Biais Macro + Filtre Structure BOS D1 -> 2) Raffinage Entrée, Maturité v2.5 Micro-W H1 + Ligne de Départ 3 Bougies (+151.7R, PF 1.42 CAL=OOS sur 26 ans) & Autoroute OverMitigation FVG -> 3) Gestion Pendant la Guerre -> 4) Visuel Sprint, Boîte 3B & Frais Courtier.',
     auteur: 'TradeLog Quant',
-    version: '2.4.0',
+    version: '2.5.0',
     type: 'overlay',
     actif: false,
     visibleSurGraphique: false,
@@ -6655,13 +6656,15 @@ return {
       fenetreRechercheVixJours: 1,
       filtreAutorouteFvg: 'MAX_1_FVG',
       lookbackFvgH4: 100,
-      filtreMaturiteLtf: 'WYCKOFF_MICRO_W_H1',
+      filtreMaturiteLtf: 'MICROW_OU_LIGNE_DEPART_3B',
       fenetreMicroWHeures: 16,
       toleranceMicroWAtr: 1.2,
       seuilHybrideOvermitigationPct: 50,
       rrCibleD1: 2.0,
       dureeMaxTradeJours: 20,
       dureeMaxTradeVixJours: 10,
+      modeCarpet: 'TRAIL_FVG_D1_REPLI_H4_48H',
+      partCarpetPourcent: 15,
       spreadFraisPips: 1.0,
       commissionPips: 0.0,
       afficherZonesPositions: true,
@@ -6750,6 +6753,7 @@ return {
         valeurParDefaut: 'MICRO_RETEST_25_TP25R',
         options: [
           { label: '🏆 Micro-Retest 25% BOS H4 + TP 2.5R (WR 33.6% · G/DD 5.55)', value: 'MICRO_RETEST_25_TP25R' },
+          { label: '🚌 Ligne de Départ 3B H4 + Retest Limite (898 tr · +77.2R)', value: 'LIGNE_DEPART_3B_RETEST_LIMITE' },
           { label: '🔥 Direct H1 — Mini-BOS 6b H1 (SL -41% · R:R 7.82)', value: 'DIRECT_H1_6B' },
           { label: 'Mini-BOS SMC H4 Classique (Grand TP D1)', value: 'MINI_BOS_H4' },
           { label: 'Entrée D1 Directe (Open J+1)', value: 'D1_DIRECT' },
@@ -6819,13 +6823,15 @@ return {
       },
       {
         cle: 'filtreMaturiteLtf',
-        label: '🧬 Filtre Maturité LTF (Wyckoff sous BOS H4)',
+        label: '🧬 Filtre Maturité LTF (Wyckoff / Ligne Départ 3B)',
         description:
-          'Validé sur 26 ans (CAL + OOS) : exige un Secondary Test Wyckoff en H1 (Micro-W / Micro-M) sous le 1er BOS H4 (WR 38.4%, PF 1.50, +136.7R avec Autoroute <= 1 FVG).',
+          'Validé sur 26 ans (CAL + OOS) : v2.5 combine Secondary Test Wyckoff Micro-W H1 et Ligne de Départ 3 Bougies (WR 37.4%, PF 1.42 CAL=OOS, +151.7R sur 586 trades).',
         type: 'select',
-        valeurParDefaut: 'WYCKOFF_MICRO_W_H1',
+        valeurParDefaut: 'MICROW_OU_LIGNE_DEPART_3B',
         options: [
-          { label: '🏆 Wyckoff Micro-W H1 (Recommandé · WR 38.4% · PF 1.50)', value: 'WYCKOFF_MICRO_W_H1' },
+          { label: '🚀 v2.5 Micro-W H1 OU Ligne Départ 3B (WR 37.4% · PF 1.42 · +151.7R)', value: 'MICROW_OU_LIGNE_DEPART_3B' },
+          { label: '🏆 v2.4 Wyckoff Micro-W H1 Seul (WR 38.4% · PF 1.50 · +136.7R)', value: 'WYCKOFF_MICRO_W_H1' },
+          { label: '🚌 Ligne de Départ 3 Bougies H1 Seule (Overlap >= 35%)', value: 'LIGNE_DEPART_3B_H1' },
           { label: '🔀 Hybride Overmitigation >= 50% (WR 36.4% · 825 trades)', value: 'HYBRIDE_OVERMITIGATION_50' },
           { label: 'Désactivé (1er BOS H4 standard)', value: 'DESACTIVE' },
         ],
@@ -6883,6 +6889,32 @@ return {
         min: 3,
         max: 25,
         step: 1,
+        groupe: '3️⃣ Pendant la Guerre',
+      },
+      {
+        cle: 'modeCarpet',
+        label: '🧶 Trailing Carpet (Reliquat Post-TP1)',
+        description:
+          'Laisse courir une part du trade au Break-Even après TP1 derrière les Imbalances Daily (FVG D1) ou Swings H4.',
+        type: 'select',
+        valeurParDefaut: 'TRAIL_FVG_D1_REPLI_H4_48H',
+        options: [
+          { label: '🥇 Hybride FVG D1 + Repli Swing H4 > 48h (+163.1R)', value: 'TRAIL_FVG_D1_REPLI_H4_48H' },
+          { label: '🥈 FVG D1 Pur (Meilleur G/DD)', value: 'TRAIL_FVG_D1' },
+          { label: '🥉 Swing H4 Pur (Rapide 2.1j)', value: 'TRAIL_SWING_H4' },
+          { label: 'Désactivé (100% TP1)', value: 'DESACTIVE' },
+        ],
+        groupe: '3️⃣ Pendant la Guerre',
+      },
+      {
+        cle: 'partCarpetPourcent',
+        label: 'Part en Carpet (%)',
+        description: 'Pourcentage du trade conservé en runner post-TP1 (recommandé : 15 % à 30 %)',
+        type: 'number',
+        valeurParDefaut: 15,
+        min: 0,
+        max: 50,
+        step: 5,
         groupe: '3️⃣ Pendant la Guerre',
       },
       // 📊 SECTION 4 — Visuel & Frais Courtier
@@ -7092,6 +7124,265 @@ return {
       donnees: res,
       primitives: res.primitives,
       typeSpecial: 'bot2-portefeuille-prix'
+    };
+  }
+};`
+  },
+  {
+    id: 'script-bot3-ligne-depart-uop',
+    nom: '🚌 Bot 3 v1.1 — Bassin Overmitigation Cumulée & Ligne de Départ (3B H4/H1)',
+    description:
+      'Calibré sur 251 trades manuels Supabase + 26 ans (CAL+OOS) : trace la boîte cyan des 3 bougies (H4 ou H1), le vrai Bassin d\'Overmitigation Cumulée (~4.5 ATR sans effacer les sous-vagues revisitées), l\'Aimant Pivot Intact du TP (avec arrêt avant gros FVG adverse) et la Purge + léger BOS opposé.',
+    auteur: 'TradeLog Quant',
+    version: '1.1.0',
+    type: 'overlay',
+    actif: false,
+    visibleSurGraphique: false,
+    collecteActive: true,
+    parametres: {
+      versionMoteur: 'v1.1',
+      timeframeLigneDepart: 'H4',
+      modePlacementTP: 'PIVOT_EQUILIBRE_BASSIN_OM',
+      fenetreBassinOvermitigationH4: 75,
+      profilStrategie: 'CADENCE_RETEST_LIMITE',
+      modeExecution: 'RETEST_LIMITE_BORD',
+      nbBougiesLigneDepart: 3,
+      seuilOverlapPourcent: 30,
+      maxRatioTailleBougies: 2.0,
+      maxRatioStagnation: 1.70,
+      minAutorouteDevantAtr: 1.0,
+      maxAutorouteOpposeeAtr: 0.75,
+      maxFvgAdverses: 1,
+      exigerPurgeEtLegerBos: false,
+      fenetrePurgeBougiesH4: 12,
+      activerTurboMacroOptionnel: false,
+      ratioRRCible: 2.45,
+      activerCarpetRunner15: false,
+      dureeMaxTradeJours: 12,
+      spreadFraisPips: 1.0,
+      commissionPips: 0.0,
+      afficherBoiteLigneDepart: true,
+      afficherCouloirUop: true,
+      afficherMarqueurPurge: true,
+      afficherZonesPositions: true,
+      afficherBandeauStats: true,
+    },
+    definitionsVariables: [
+      {
+        cle: 'versionMoteur',
+        label: '🗂️ Version du Moteur Bot 3',
+        description: 'v1.1 restitue la vraie taille du Bassin d\'Overmitigation Cumulée (~4.5 ATR) et le TP sur Pivot Intact ; v1.0 conserve l\'ancien UOP court + R:R fixe.',
+        type: 'select',
+        valeurParDefaut: 'v1.1',
+        options: [
+          { label: '🚀 v1.1 Bassin Overmitigé Cumulé + TP Pivot Intact (Calibré Mes Trades)', value: 'v1.1' },
+          { label: '⏪ v1.0 UOP Court + R:R Fixe (Version initiale archivée)', value: 'v1.0' },
+        ],
+        groupe: '1️⃣ Version, Profil & Exécution',
+      },
+      {
+        cle: 'timeframeLigneDepart',
+        label: '🚌 Unité de Temps de la Ligne de Départ (3 Bougies)',
+        description: 'H4 détecte les 3 bougies en H4 ; H1 ou Hybride détecte aussi les 3 bougies en H1 après Purge+BOS H4 (60 % de tes setups manuels).',
+        type: 'select',
+        valeurParDefaut: 'H4',
+        options: [
+          { label: '📐 H4 (3 Bougies H4 = 12h · Plus robuste sur 26 ans)', value: 'H4' },
+          { label: '🔀 Hybride H4 ou H1 (LD3 H4 sinon LD3 H1 après Purge+BOS H4)', value: 'HYBRIDE_H4_OU_H1' },
+          { label: '🔬 H1 uniquement (3 Bougies H1 = 3h après Purge+BOS H4)', value: 'H1' },
+        ],
+        groupe: '1️⃣ Version, Profil & Exécution',
+      },
+      {
+        cle: 'modePlacementTP',
+        label: '🎯 Placement du Take Profit (Bassin Overmitigé)',
+        description: 'Ancre le TP sur le Sommet/Creux Intact coiffant l\'overmitigation cumulée (avec arrêt de sécurité avant gros FVG adverse).',
+        type: 'select',
+        valeurParDefaut: 'PIVOT_EQUILIBRE_BASSIN_OM',
+        options: [
+          { label: '🎯 Pivot Intact Équilibré du Bassin OM + Sécurité FVG (Recommandé · WR 41.9%)', value: 'PIVOT_EQUILIBRE_BASSIN_OM' },
+          { label: '🪄 Carpet 75% TP1 + 25% Sommet Complet Bassin OM (~4.9 ATR · WR OOS 38.4%)', value: 'CARPET_75_TP1_25_SOMMET_OM' },
+          { label: '🧭 Dernier Pivot Plein Bassin OM (~4.4 ATR · Ratio 1.006 vs tes trades)', value: 'DERNIER_PIVOT_PLEIN_BASSIN_OM' },
+          { label: '⏪ R:R Mécanique Fixe (Mode v1.0)', value: 'RR_FIXE_V10' },
+        ],
+        groupe: '1️⃣ Version, Profil & Exécution',
+      },
+      {
+        cle: 'profilStrategie',
+        label: '🎚️ Profil de Stratégie (Sélecteur 1 clic)',
+        description:
+          'Cadence Retest Limite génère le maximum de positions (~2 285 tr/26 ans) ; Sniper Chirurgical maximise le Win-Rate (WR OOS 40.6-42.9%) ; Fractal H1 active la Ligne de Départ H1.',
+        type: 'select',
+        valeurParDefaut: 'CADENCE_RETEST_LIMITE',
+        options: [
+          { label: '⚡ Cadence Élargie / Retest Limite (Défaut · 2 285 tr · PF OOS 1.12)', value: 'CADENCE_RETEST_LIMITE' },
+          { label: '⚖️ Cadence Purge + BOS Élargie (Équilibré)', value: 'CADENCE_PURGE_ELARGIE' },
+          { label: '🎯 Sniper Chirurgical (Purge+BOS + Ov>=42% · WR OOS 40.6% · PF OOS 1.31)', value: 'SNIPER_CHIRURGICAL' },
+          { label: '🔬 Ligne de Départ Fractale H1/H4 + Bassin OM', value: 'FRACTAL_H1_BASSIN_OM' },
+          { label: '🛠️ Personnalisé (Curseurs manuels ci-dessous)', value: 'PERSONNALISE' },
+        ],
+        groupe: '1️⃣ Version, Profil & Exécution',
+      },
+      {
+        cle: 'modeExecution',
+        label: 'Mode d\'Entrée sur la Ligne de Départ',
+        type: 'select',
+        valeurParDefaut: 'RETEST_LIMITE_BORD',
+        options: [
+          { label: '🎯 Retest Limite du Bord 3B après Cassure H1 (SL ultra-serré)', value: 'RETEST_LIMITE_BORD' },
+          { label: '⚡ Cassure Fractale Clôture H1 directe (Zéro sprint manqué)', value: 'CASSURE_FRACTALE_H1' },
+          { label: '🔀 Fractionné 50% Cassure H1 + 50% Limite Bord 3B', value: 'FRACTIONNE_50_CASSURE_50_LIMITE' },
+        ],
+        groupe: '1️⃣ Version, Profil & Exécution',
+      },
+      {
+        cle: 'fenetreBassinOvermitigationH4',
+        label: '🧭 Horizon du Bassin d\'Overmitigation Cumulée (bougies H4)',
+        description: 'Nombre de bougies H4 cumulées pour mesurer toute la jambe overmitigée (calibré sur tes trades : 75 bougies)',
+        type: 'number',
+        valeurParDefaut: 75,
+        min: 40,
+        max: 150,
+        step: 5,
+        groupe: '3️⃣ Bassin Overmitigation & Purge Opposée',
+      },
+      {
+        cle: 'seuilOverlapPourcent',
+        label: 'Overlap Mutuel des 3 Bougies (% Méthode B)',
+        description: 'Surface de prix commune partagée par les 3 bougies (plateau validé : 30 % à 50 %)',
+        type: 'number',
+        valeurParDefaut: 30,
+        min: 20,
+        max: 65,
+        step: 5,
+        groupe: '2️⃣ Géométrie Ligne de Départ (3B)',
+      },
+      {
+        cle: 'maxRatioTailleBougies',
+        label: 'Ratio Taille Max / Min des 3 Bougies',
+        type: 'number',
+        valeurParDefaut: 2.0,
+        min: 1.4,
+        max: 2.6,
+        step: 0.05,
+        groupe: '2️⃣ Géométrie Ligne de Départ (3B)',
+      },
+      {
+        cle: 'minAutorouteDevantAtr',
+        label: '🛣️ Autoroute UOP minimale devant (× ATR H4)',
+        type: 'number',
+        valeurParDefaut: 1.0,
+        min: 0.5,
+        max: 2.5,
+        step: 0.1,
+        groupe: '3️⃣ Autoroute UOP & Purge Opposée',
+      },
+      {
+        cle: 'maxAutorouteOpposeeAtr',
+        label: '🛑 Route Opposée max derrière (× ATR H4)',
+        type: 'number',
+        valeurParDefaut: 0.75,
+        min: 0.3,
+        max: 1.5,
+        step: 0.05,
+        groupe: '3️⃣ Autoroute UOP & Purge Opposée',
+      },
+      {
+        cle: 'exigerPurgeEtLegerBos',
+        label: '🧹 Exiger Purge Liquidité Opposée + Léger BOS',
+        type: 'boolean',
+        valeurParDefaut: false,
+        groupe: '3️⃣ Autoroute UOP & Purge Opposée',
+      },
+      {
+        cle: 'activerTurboMacroOptionnel',
+        label: '🌐 Option Turbo Macro (US2Y / EUR2Y / VIX)',
+        description: 'Désactivé par défaut (100% Price Action pur). Activer filtre dans le sens obligataire/VIX.',
+        type: 'boolean',
+        valeurParDefaut: false,
+        groupe: '3️⃣ Autoroute UOP & Purge Opposée',
+      },
+      {
+        cle: 'ratioRRCible',
+        label: 'Ratio R:R Cible',
+        type: 'number',
+        valeurParDefaut: 2.45,
+        min: 1.2,
+        max: 4.0,
+        step: 0.1,
+        groupe: '4️⃣ Gestion, Frais & Visuel',
+      },
+      {
+        cle: 'activerCarpetRunner15',
+        label: '🪄 Activer Carpet 15% (Runner 4R à Break-Even)',
+        type: 'boolean',
+        valeurParDefaut: false,
+        groupe: '4️⃣ Gestion, Frais & Visuel',
+      },
+      {
+        cle: 'spreadFraisPips',
+        label: '💸 Spread Courtier (pips)',
+        type: 'number',
+        valeurParDefaut: 1.0,
+        min: 0,
+        max: 20,
+        step: 0.1,
+        groupe: '4️⃣ Gestion, Frais & Visuel',
+      },
+      {
+        cle: 'afficherBoiteLigneDepart',
+        label: '🚌 Tracer la Boîte Cyan des 3 Bougies (Ligne de Départ)',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: '4️⃣ Gestion, Frais & Visuel',
+      },
+      {
+        cle: 'afficherCouloirUop',
+        label: '🛣️ Tracer le Couloir d\'Autoroute UOP visée',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: '4️⃣ Gestion, Frais & Visuel',
+      },
+      {
+        cle: 'afficherMarqueurPurge',
+        label: '🧹 Afficher les Marqueurs Purge + Léger BOS',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: '4️⃣ Gestion, Frais & Visuel',
+      },
+      {
+        cle: 'afficherZonesPositions',
+        label: 'Tracer les Boîtes TP / SL sur le Graphique',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: '4️⃣ Gestion, Frais & Visuel',
+      },
+      {
+        cle: 'afficherBandeauStats',
+        label: 'Badge Stats Nettes (Win-Rate en 1er)',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: '4️⃣ Gestion, Frais & Visuel',
+      },
+    ],
+    creeLe: '2026-12-15T00:00:00.000Z',
+    misAJourLe: '2026-12-15T00:00:00.000Z',
+    code: `return {
+  calculer: function(contexte) {
+    const { bougies, parametres, timeframe, paire, donneesM1 } = contexte;
+    if (!bougies || bougies.length < 30) return { donnees: {}, primitives: {} };
+
+    const res = calculerBot3LigneDepartUop(bougies, {
+      ...parametres,
+      chartTimeframe: timeframe,
+      paireSymbole: paire,
+      donneesM1Optionnelles: donneesM1,
+    });
+
+    return {
+      donnees: res,
+      primitives: res.primitives,
+      typeSpecial: 'bot3-ligne-depart-uop'
     };
   }
 };`
@@ -7637,7 +7928,7 @@ export function recupererIndicateursStockes(): IndicatorScript[] {
           aModifieAuVol = true;
         }
 
-        // 🔄 Migration unique v1.x / v2.0 / v2.1 / v2.2 / v2.3 -> v2.4.0 pour Bot 1 Macro-Fractal (+ Maturité Wyckoff Micro-W H1)
+        // 🔄 Migration unique v1.x .. v2.4 -> v2.5.0 pour Bot 1 Macro-Fractal (+ Ligne de Départ 3B)
         if (
           s.id === 'script-bot1-macro-fractal' &&
           (!s.version ||
@@ -7646,7 +7937,8 @@ export function recupererIndicateursStockes(): IndicatorScript[] {
             s.version === '2.0.0' ||
             s.version === '2.1.0' ||
             s.version === '2.2.0' ||
-            s.version === '2.3.0')
+            s.version === '2.3.0' ||
+            s.version === '2.4.0')
         ) {
           if (!s.version || s.version === '1.0.0' || s.version === '1.1.0') {
             paramsMigres.modeEntreeGroupe1 = 'MICRO_RETEST_25_TP25R';
@@ -7673,8 +7965,8 @@ export function recupererIndicateursStockes(): IndicatorScript[] {
           if (paramsMigres.lookbackFvgH4 === undefined) {
             paramsMigres.lookbackFvgH4 = 100;
           }
-          if (paramsMigres.filtreMaturiteLtf === undefined) {
-            paramsMigres.filtreMaturiteLtf = 'WYCKOFF_MICRO_W_H1';
+          if (paramsMigres.filtreMaturiteLtf === undefined || s.version === '2.4.0') {
+            paramsMigres.filtreMaturiteLtf = 'MICROW_OU_LIGNE_DEPART_3B';
           }
           if (paramsMigres.fenetreMicroWHeures === undefined) {
             paramsMigres.fenetreMicroWHeures = 16;
@@ -7867,6 +8159,7 @@ function recupererConstructeurScript(codeScript: string): Function {
       'calculerOrderBlocksProtegesVagues',
       'calculerBot1MacroFractal',
       'calculerBot2PortefeuillePrix',
+      'calculerBot3LigneDepartUop',
       'calculerMiniBosSweepChoch',
       codeScript
     );
@@ -7929,6 +8222,7 @@ export function evaluerIndicateurScript(
       calculerOrderBlocksProtegesVagues,
       calculerBot1MacroFractal,
       calculerBot2PortefeuillePrix,
+      calculerBot3LigneDepartUop,
       calculerMiniBosSweepChoch
     );
 

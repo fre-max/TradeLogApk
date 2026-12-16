@@ -8,6 +8,7 @@ import { recupererIndicateursStockes, sauvegarderIndicateurStocke } from '@/lib/
 import {
   calculerImpactFraisCourtier,
 } from '@/lib/brokerFees'
+import type { AnnotationManuelleTrade } from '@/types/annotationTrade';
 import type {
   ModeEntreeFractal,
   PlageRechercheHTF,
@@ -235,6 +236,17 @@ interface BacktestState {
   demarrerTesteurVisuelBot: (config: ConfigTesteurVisuelBotSMC) => void;
   mettreAJourTesteurVisuelBot: (partiel: Partial<ConfigTesteurVisuelBotSMC>) => void;
   arreterTesteurVisuelBot: () => void;
+
+  // ─── 🏷️ Annotations Vérité Terrain (Overmitigation, Ligne de Départ, Purge/BOS, Aimant TP) ───
+  annotationsManuelles: AnnotationManuelleTrade[];
+  annotationSelectionneeId: string | null;
+  tradeEnCoursAnnotationId: string | null;
+  setAnnotationsManuelles: (liste: AnnotationManuelleTrade[]) => void;
+  ajouterAnnotationManuelle: (annotation: AnnotationManuelleTrade) => void;
+  supprimerAnnotationManuelle: (id: string) => void;
+  viderAnnotationsManuelles: () => void;
+  setAnnotationSelectionneeId: (id: string | null) => void;
+  setTradeEnCoursAnnotationId: (id: string | null) => void;
 }
 
 // Le store utilise le middleware 'persist' de Zustand pour sauvegarder l'état de session
@@ -273,6 +285,25 @@ export const useBacktestStore = create<BacktestState>()(
 
   // Contexte de restauration de replay (clic depuis le journal)
   contexteRestauration: null as ContexteRestaurationReplay | null,
+
+  // ─── 🏷️ Annotations Vérité Terrain (Overmitigation, Ligne de Départ, Purge/BOS, Aimant TP) ───
+  annotationsManuelles: [] as AnnotationManuelleTrade[],
+  annotationSelectionneeId: null as string | null,
+  tradeEnCoursAnnotationId: null as string | null,
+  setAnnotationsManuelles: (liste) => set({ annotationsManuelles: liste, annotationSelectionneeId: null }),
+  ajouterAnnotationManuelle: (annotation) =>
+    set((state) => ({
+      annotationsManuelles: [...state.annotationsManuelles, annotation],
+      annotationSelectionneeId: annotation.id,
+    })),
+  supprimerAnnotationManuelle: (id) =>
+    set((state) => ({
+      annotationsManuelles: state.annotationsManuelles.filter((a) => a.id !== id),
+      annotationSelectionneeId: state.annotationSelectionneeId === id ? null : state.annotationSelectionneeId,
+    })),
+  viderAnnotationsManuelles: () => set({ annotationsManuelles: [], annotationSelectionneeId: null }),
+  setAnnotationSelectionneeId: (id) => set({ annotationSelectionneeId: id }),
+  setTradeEnCoursAnnotationId: (id) => set({ tradeEnCoursAnnotationId: id }),
 
   // ─── 🎬 Testeur de Stratégie Visuel du Bot SMC (Style MT5) ─────────────────
   testeurVisuelBot: null as ConfigTesteurVisuelBotSMC | null,
@@ -1010,13 +1041,16 @@ export const useBacktestStore = create<BacktestState>()(
 
   // Archive la position active clôturée dans l'historique et libère le store
   archiverPositionActive: () => {
-    const { positionActive, historiqueSimule } = get();
+    const { positionActive, historiqueSimule, tradeEnCoursAnnotationId } = get();
     if (!positionActive) return;
 
     console.log("💾 [Backtest Store] Archivage du trade dans l'historique de session.");
     set({
       positionActive: null,
       historiqueSimule: [...historiqueSimule, positionActive],
+      ...(tradeEnCoursAnnotationId === null
+        ? { annotationsManuelles: [], annotationSelectionneeId: null }
+        : {}),
     });
   },
 
@@ -1042,6 +1076,9 @@ export const useBacktestStore = create<BacktestState>()(
       estEnLecture: false,
       positionActive: null,
       historiqueSimule: [],
+      annotationsManuelles: [],
+      annotationSelectionneeId: null,
+      tradeEnCoursAnnotationId: null,
     });
   },
 
@@ -1104,6 +1141,8 @@ export const useBacktestStore = create<BacktestState>()(
     afficherZigZag: state.afficherZigZag,
     afficherLuxAlgoSMC: state.afficherLuxAlgoSMC,
     optionsCollecte: state.optionsCollecte,
+    annotationsManuelles: state.annotationsManuelles,
+    tradeEnCoursAnnotationId: state.tradeEnCoursAnnotationId,
     // donneesCompletes : volontairement EXCLU
   }),
 }

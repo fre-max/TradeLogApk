@@ -35,6 +35,19 @@ import {
 import { ModalInspecteurSetup } from '@/components/laboratoire/ModalInspecteurSetup';
 import { ModalBanqueSetups } from '@/components/laboratoire/ModalBanqueSetups';
 import { useLaboratoireStore } from '@/store/laboratoireStore';
+import { useLocalDatabase } from '@/store/useLocalDatabase';
+import {
+  CONFIG_ANNOTATIONS_MANUELLES,
+  extraireAnnotationsDuTrade,
+  normaliserTempsAnnotationEnSecondes,
+  type OutilAnnotationId,
+} from '@/types/annotationTrade';
+import {
+  exporterAnnotationsJson,
+  sauvegarderAnnotationsSurTrade,
+  synchroniserTradesBacktestPourAnnotation,
+} from '@/lib/annotationsTradeHelper';
+import type { TradeWithSteps } from '@/types';
 
 // ─── Définition de tous les outils de la barre latérale ───────────────────────
 // Chaque outil correspond exactement au type string attendu par getToolRegistry().createDrawing()
@@ -303,6 +316,12 @@ export function BacktestWorkspace() {
   const [nbEchantillonsIA, setNbEchantillonsIA] = useState(0);
   const [capturantIA, setCapturantIA] = useState(false);
   const [saisieLibreBougies, setSaisieLibreBougies] = useState('');
+
+  // ─── États pour le Mode Annotation Vérité Terrain ─────────────────────────
+  const [modeAnnotation, setModeAnnotation] = useState(false);
+  const [filtreFileAnnotation, setFiltreFileAnnotation] = useState<'non_annotes' | 'wins' | 'tous'>('non_annotes');
+  const [sauvegardeAnnotationEnCours, setSauvegardeAnnotationEnCours] = useState(false);
+  const [synchroTradesEnCours, setSynchroTradesEnCours] = useState(false);
 
   // Charge le nombre d'échantillons déjà présents dans le dataset local
   useEffect(() => {
@@ -585,7 +604,153 @@ export function BacktestWorkspace() {
     mettreAJourTesteurVisuelBot,
     arreterTesteurVisuelBot,
     couperReplayAIndex,
+    annotationsManuelles,
+    annotationSelectionneeId,
+    tradeEnCoursAnnotationId,
+    setAnnotationsManuelles,
+    supprimerAnnotationManuelle,
+    viderAnnotationsManuelles,
+    setAnnotationSelectionneeId,
+    setTradeEnCoursAnnotationId,
   } = useBacktestStore();
+
+  const tradesBase = useLocalDatabase((s) => s.trades);
+
+  // Liste des trades ayant un contexte replay complet pour être révisés/annotés
+  const tradesBacktestables = useMemo(() => {
+    return tradesBase
+      .filter((t) => {
+        const ts = normaliserTempsAnnotationEnSecondes(t.backtest_context?.timestamp);
+        return ts > 0;
+      })
+      .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+  }, [tradesBase]);
+
+  const nbTradesAnnotes = useMemo(
+    () => tradesBacktestables.filter((t) => extraireAnnotationsDuTrade(t).length > 0).length,
+    [tradesBacktestables]
+  );
+
+  const fileTradesAnnotation = useMemo(() => {
+    if (filtreFileAnnotation === 'non_annotes') {
+      return tradesBacktestables.filter((t) => extraireAnnotationsDuTrade(t).length === 0);
+    }
+    if (filtreFileAnnotation === 'wins') {
+      return tradesBacktestables.filter((t) => t.result === 'win');
+    }
+    return tradesBacktestables;
+  }, [tradesBacktestables, filtreFileAnnotation]);
+
+  const tradeActifPourAnnotation = useMemo(
+    () => tradesBacktestables.find((t) => t.id === tradeEnCoursAnnotationId) || null,
+    [tradesBacktestables, tradeEnCoursAnnotationId]
+  );
+
+  const indexTradeFileActuel = useMemo(() => {
+    if (!tradeEnCoursAnnotationId) return -1;
+    return fileTradesAnnotation.findIndex((t) => t.id === tradeEnCoursAnnotationId);
+  }, [fileTradesAnnotation, tradeEnCoursAnnotationId]);
+
+  // Charge un trade précis sur le graphique avec sa position et ses annotations existantes
+  const chargerTradePourAnnotation = async (trade: TradeWithSteps) => {
+    const ctx = trade.backtest_context || {};
+    const pair = String(ctx.pair || trade.pair || 'EURUSD').toUpperCase();
+    const ts = normaliserTempsAnnotationEnSecondes(ctx.timestamp);
+    const tf = String(ctx.timeframe || '4h');
+    // Résout une année 4 chiffres fiable (ex: "2020-2024" -> année exacte du timestamp)
+    const anneeExacte = /^\d{4}$/.test(String(ctx.annee || ''))
+      ? String(ctx.annee)
+      : String(new Date(ts * 1000).getUTCFullYear());
+
+    setTradeEnCoursAnnotationId(trade.id);
+    setAnnotationsManuelles(extraireAnnotationsDuTrade(trade));
+    setTimeframeLocal(tf);
+    setTimeframeSauvegarde(tf);
+
+    const aPrixExacts =
+      Number.isFinite(Number(ctx.prixEntree)) &&
+      Number.isFinite(Number(ctx.stopLoss)) &&
+      Number.isFinite(Number(ctx.takeProfit));
+
+    const positionReplay: ContexteRestaurationReplay['position'] | undefined = aPrixExacts
+      ? {
+          direction: trade.direction,
+          prixEntree: Number(ctx.prixEntree),
+          stopLoss: Number(ctx.stopLoss),
+          takeProfit: Number(ctx.takeProfit),
+          dureeEstimeeHeures: ctx.dureeEstimeeHeures,
+          dureeEstimeeBougies: ctx.dureeEstimeeBougies,
+          dureeEstimeeLargeur: ctx.dureeEstimeeLargeur,
+          tradeIdSupabase: trade.id,
+        }
+      : undefined;
+
+    await chargerDonneesCloud(pair, anneeExacte, ts, tf, positionReplay);
+  };
+
+  // Synchronise les trades depuis Supabase si la file locale est vide
+  const handleSynchroniserTradesAnnotation = async (silencieux = false) => {
+    setSynchroTradesEnCours(true);
+    try {
+      const liste = await synchroniserTradesBacktestPourAnnotation();
+      if (!silencieux) {
+        addToast(`🔄 ${liste.length} trade(s) synchronisé(s) depuis Supabase`, 'info');
+      }
+      return liste;
+    } finally {
+      setSynchroTradesEnCours(false);
+    }
+  };
+
+  // Enregistre les marqueurs sur le trade actif et passe éventuellement au suivant
+  const handleEnregistrerAnnotationsTrade = async (passerAuSuivant: boolean) => {
+    if (!tradeActifPourAnnotation) {
+      addToast('Aucun trade existant sélectionné (tes marqueurs seront sauvés avec le prochain trade).', 'info');
+      return;
+    }
+    setSauvegardeAnnotationEnCours(true);
+    try {
+      const res = await sauvegarderAnnotationsSurTrade(tradeActifPourAnnotation, annotationsManuelles);
+      addToast(
+        res.horsLigne ? `💾 ${res.message}` : `✅ ${res.message}`,
+        res.horsLigne ? 'info' : 'success'
+      );
+
+      if (passerAuSuivant) {
+        // Cherche le prochain trade disponible après l'actuel (ou le 1er si filtre "Non annotés")
+        const listeAvant = fileTradesAnnotation;
+        const posActuelle = listeAvant.findIndex((t) => t.id === tradeActifPourAnnotation.id);
+        let prochain: TradeWithSteps | undefined;
+        if (filtreFileAnnotation === 'non_annotes') {
+          prochain = listeAvant.find((t) => t.id !== tradeActifPourAnnotation.id);
+        } else {
+          prochain =
+            posActuelle >= 0 && posActuelle + 1 < listeAvant.length
+              ? listeAvant[posActuelle + 1]
+              : listeAvant[0];
+        }
+        if (prochain) {
+          await chargerTradePourAnnotation(prochain);
+        } else {
+          addToast('🎉 Tous les trades de ce filtre sont déjà annotés !', 'success');
+        }
+      }
+    } finally {
+      setSauvegardeAnnotationEnCours(false);
+    }
+  };
+
+  const handleExporterAnnotationsJson = () => {
+    const json = exporterAnnotationsJson(tradesBacktestables);
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `tradelog_annotations_${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    addToast(`📥 Export JSON généré (${nbTradesAnnotes} trade(s) annoté(s))`, 'success');
+  };
 
   // Le timeframe local est initialisé depuis le store persisté (timeframeSauvegarde)
   // On utilise un useState local pour la réactivité UI, mais on le synchronise au store
@@ -646,7 +811,7 @@ export function BacktestWorkspace() {
       setTimeframeLocal(tfRestaurer);
       setTimeframeSauvegarde(tfRestaurer);
 
-      // 2. Transmet le trade actif au Laboratoire pour l'associer à la sonde
+      // 2. Transmet le trade actif au Laboratoire et recharge ses annotations existantes
       if (tradeInfo) {
         useLaboratoireStore.getState().definirTradeActif({
           id: tradeInfo.id,
@@ -655,6 +820,11 @@ export function BacktestWorkspace() {
           setupName: tradeInfo.setupName,
           pair,
         });
+        const tradeLocal = useLocalDatabase.getState().trades.find((t) => t.id === tradeInfo.id);
+        setTradeEnCoursAnnotationId(tradeInfo.id);
+        setAnnotationsManuelles(extraireAnnotationsDuTrade(tradeLocal));
+      } else {
+        setTradeEnCoursAnnotationId(null);
       }
 
       // 3. Charge les données avec ciblage précis de la bougie et restauration de la position active
@@ -2171,6 +2341,36 @@ export function BacktestWorkspace() {
           </button>
         )}
 
+        {/* ── Toggle Mode Annotation Vérité Terrain ── */}
+        <button
+          onClick={async () => {
+            const nouveauMode = !modeAnnotation;
+            setModeAnnotation(nouveauMode);
+            if (nouveauMode && tradesBacktestables.length === 0) {
+              await handleSynchroniserTradesAnnotation(true);
+            }
+          }}
+          className={`flex-shrink-0 px-2.5 py-1 text-[12px] font-semibold rounded transition-all flex items-center gap-1.5 border ${
+            modeAnnotation
+              ? 'bg-amber-950/80 border-amber-500 text-amber-200 shadow-sm'
+              : C.btnBase
+          }`}
+          title="Annoter tes zones Overmitigation, Ligne de Départ, Purge/BOS et Aimant TP sur tes trades"
+        >
+          <span className={modeAnnotation ? 'text-amber-400 font-bold' : 'text-slate-400'}>
+            🏷️ Annotation
+          </span>
+          {tradesBacktestables.length > 0 && (
+            <span
+              className={`text-[10px] px-1.5 rounded font-bold font-mono ${
+                modeAnnotation ? 'bg-amber-600 text-white' : 'bg-slate-700 text-slate-300'
+              }`}
+            >
+              {nbTradesAnnotes}/{tradesBacktestables.length}
+            </span>
+          )}
+        </button>
+
         {/* ── Toggle Mode Studio IA ── */}
         <button
           onClick={() => {
@@ -2507,6 +2707,222 @@ export function BacktestWorkspace() {
               <span>📂</span>
               <span>Dataset ({nbEchantillonsIA})</span>
             </button>
+          </div>
+        </div>
+      )}
+
+      {/* ═══════════════════════════════════════════════════════════════════════ */}
+      {/* BANDEAU ANNOTATION VÉRITÉ TERRAIN (QUAND LE MODE ANNOTATION EST ACTIF) */}
+      {/* ═══════════════════════════════════════════════════════════════════════ */}
+      {!estPleinEcran && modeAnnotation && (
+        <div className="px-3 sm:px-4 py-2 bg-amber-950/30 border-b border-amber-500/30 flex-shrink-0 space-y-2 text-xs">
+          {/* Ligne 1 : Les 4 outils de marquage + puces des tracés posés */}
+          <div className="flex items-center justify-between gap-2 overflow-x-auto">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <span className="font-bold text-amber-300 whitespace-nowrap mr-1">
+                🏷️ Marquer :
+              </span>
+              {(Object.values(CONFIG_ANNOTATIONS_MANUELLES)).map((cfg) => {
+                const actif = outilActif === cfg.outilId;
+                return (
+                  <button
+                    key={cfg.outilId}
+                    type="button"
+                    onClick={() => setOutilActif(actif ? null : (cfg.outilId as OutilAnnotationId))}
+                    title={cfg.description}
+                    className={`px-2.5 py-1 rounded-md font-semibold border transition-all flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+                      actif
+                        ? 'bg-amber-500 text-slate-950 border-amber-300 shadow-sm'
+                        : 'bg-[#1e222d] text-[#d1d4dc] border-[#2a2e39] hover:border-amber-500/60'
+                    }`}
+                  >
+                    <span>{cfg.icone}</span>
+                    <span>{cfg.labelCourt}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Puces des annotations posées + suppression rapide + Export JSON */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {annotationsManuelles.map((a) => {
+                const cfg = CONFIG_ANNOTATIONS_MANUELLES[a.type];
+                const estSel = annotationSelectionneeId === a.id;
+                return (
+                  <span
+                    key={a.id}
+                    onClick={() => setAnnotationSelectionneeId(a.id)}
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border cursor-pointer whitespace-nowrap ${
+                      estSel
+                        ? 'bg-white/15 border-white text-white'
+                        : 'bg-[#131722] border-[#2a2e39] text-[#d1d4dc]'
+                    }`}
+                    title={`Tracé en ${a.timeframe} — cliquer pour sélectionner`}
+                  >
+                    <span>{cfg.icone}</span>
+                    <span>{cfg.labelCourt}</span>
+                    <span className="text-[10px] text-slate-400 font-mono">[{a.timeframe}]</span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        supprimerAnnotationManuelle(a.id);
+                      }}
+                      className="ml-0.5 text-rose-400 hover:text-rose-200 font-bold"
+                      title="Supprimer ce marqueur"
+                    >
+                      ×
+                    </button>
+                  </span>
+                );
+              })}
+
+              {annotationsManuelles.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => viderAnnotationsManuelles()}
+                  className="px-2 py-1 rounded bg-rose-950/50 hover:bg-rose-900/60 text-rose-300 border border-rose-700/50 text-[11px] whitespace-nowrap cursor-pointer"
+                  title="Effacer tous les marqueurs du graphique courant"
+                >
+                  Effacer
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleExporterAnnotationsJson}
+                disabled={nbTradesAnnotes === 0}
+                className="px-2.5 py-1 rounded bg-[#1e222d] hover:bg-[#2a2e39] text-emerald-300 border border-emerald-500/40 text-[11px] font-semibold disabled:opacity-40 whitespace-nowrap cursor-pointer"
+                title="Télécharger tous les trades annotés au format JSON pour analyse"
+              >
+                📥 Export JSON ({nbTradesAnnotes})
+              </button>
+            </div>
+          </div>
+
+          {/* Ligne 2 : File de révision des trades existants dans Supabase */}
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-amber-500/20">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <select
+                value={filtreFileAnnotation}
+                onChange={(e) => setFiltreFileAnnotation(e.target.value as 'non_annotes' | 'wins' | 'tous')}
+                className="bg-[#1e222d] text-[#d1d4dc] border border-[#2a2e39] rounded px-2 py-1 text-[11px] outline-none"
+                title="Filtrer la file de trades à annoter"
+              >
+                <option value="non_annotes">Non annotés ({tradesBacktestables.length - nbTradesAnnotes})</option>
+                <option value="wins">WIN uniquement ({tradesBacktestables.filter((t) => t.result === 'win').length})</option>
+                <option value="tous">Tous les trades ({tradesBacktestables.length})</option>
+              </select>
+
+              <button
+                type="button"
+                onClick={() => handleSynchroniserTradesAnnotation(false)}
+                disabled={synchroTradesEnCours}
+                className="px-2 py-1 rounded bg-[#1e222d] hover:bg-[#2a2e39] text-slate-300 border border-[#2a2e39] text-[11px] cursor-pointer disabled:opacity-50"
+                title="Charger / actualiser les trades depuis Supabase"
+              >
+                {synchroTradesEnCours ? '⏳' : '🔄'} Sync
+              </button>
+
+              <button
+                type="button"
+                disabled={fileTradesAnnotation.length === 0}
+                onClick={() => {
+                  const idx = indexTradeFileActuel > 0 ? indexTradeFileActuel - 1 : fileTradesAnnotation.length - 1;
+                  if (fileTradesAnnotation[idx]) chargerTradePourAnnotation(fileTradesAnnotation[idx]);
+                }}
+                className="px-2 py-1 rounded bg-[#1e222d] hover:bg-[#2a2e39] text-[#d1d4dc] border border-[#2a2e39] text-[11px] disabled:opacity-40 cursor-pointer"
+              >
+                ◀ Préc.
+              </button>
+
+              <button
+                type="button"
+                disabled={fileTradesAnnotation.length === 0}
+                onClick={() => {
+                  if (!tradeActifPourAnnotation && fileTradesAnnotation[0]) {
+                    chargerTradePourAnnotation(fileTradesAnnotation[0]);
+                  } else {
+                    const idx =
+                      indexTradeFileActuel >= 0 && indexTradeFileActuel + 1 < fileTradesAnnotation.length
+                        ? indexTradeFileActuel + 1
+                        : 0;
+                    if (fileTradesAnnotation[idx]) chargerTradePourAnnotation(fileTradesAnnotation[idx]);
+                  }
+                }}
+                className="px-2 py-1 rounded bg-[#1e222d] hover:bg-[#2a2e39] text-[#d1d4dc] border border-[#2a2e39] text-[11px] disabled:opacity-40 cursor-pointer"
+              >
+                {tradeActifPourAnnotation ? 'Suivant ▶' : '🚀 Charger le 1er trade'}
+              </button>
+
+              {tradeActifPourAnnotation ? (
+                <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#131722] border border-[#2a2e39] text-[11px]">
+                  <span className="font-bold text-white">
+                    {tradeActifPourAnnotation.backtest_context?.pair || tradeActifPourAnnotation.pair}
+                  </span>
+                  <span className="text-slate-400 font-mono">
+                    {tradeActifPourAnnotation.backtest_context?.timeframe || '4h'}
+                  </span>
+                  <span className={tradeActifPourAnnotation.direction === 'long' ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                    {tradeActifPourAnnotation.direction.toUpperCase()}
+                  </span>
+                  <span
+                    className={`px-1.5 rounded text-[10px] font-bold uppercase ${
+                      tradeActifPourAnnotation.result === 'win'
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : tradeActifPourAnnotation.result === 'loss'
+                          ? 'bg-rose-500/20 text-rose-300'
+                          : 'bg-amber-500/20 text-amber-300'
+                    }`}
+                  >
+                    {tradeActifPourAnnotation.result || 'N/A'}
+                  </span>
+                  <span className="text-slate-400 font-mono">
+                    {new Date(
+                      normaliserTempsAnnotationEnSecondes(tradeActifPourAnnotation.backtest_context?.timestamp) * 1000
+                    )
+                      .toISOString()
+                      .slice(0, 10)}
+                  </span>
+                  <span className="text-amber-300 font-mono">
+                    ({indexTradeFileActuel >= 0 ? `${indexTradeFileActuel + 1}/${fileTradesAnnotation.length}` : `${fileTradesAnnotation.length}`})
+                  </span>
+                </div>
+              ) : (
+                <span className="text-[11px] text-amber-200/80">
+                  Nouveau trade en Replay : tes marqueurs seront joints automatiquement lors de la sauvegarde.
+                </span>
+              )}
+            </div>
+
+            {tradeActifPourAnnotation && (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setTradeEnCoursAnnotationId(null)}
+                  className="px-2 py-1 rounded bg-[#1e222d] hover:bg-[#2a2e39] text-slate-300 border border-[#2a2e39] text-[11px] cursor-pointer"
+                  title="Quitter ce trade et repasser en mode nouveau trade libre"
+                >
+                  Détacher
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleEnregistrerAnnotationsTrade(false)}
+                  disabled={sauvegardeAnnotationEnCours}
+                  className="px-2.5 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-white font-semibold text-[11px] disabled:opacity-50 cursor-pointer"
+                >
+                  💾 Enregistrer
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleEnregistrerAnnotationsTrade(true)}
+                  disabled={sauvegardeAnnotationEnCours}
+                  className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] disabled:opacity-50 cursor-pointer"
+                >
+                  {sauvegardeAnnotationEnCours ? '⏳ Sauvegarde...' : '💾 Sauver & Suivant ▶'}
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}

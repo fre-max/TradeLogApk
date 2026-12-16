@@ -20,6 +20,12 @@ import {
   ExtendedLine,
 } from '@/lib/lightweight-charts-drawing-custom';
 import { useBacktestStore, type PositionSimulee } from '@/store/backtestStore';
+import {
+  CONFIG_ANNOTATIONS_MANUELLES,
+  normaliserTempsAnnotationEnSecondes,
+  outilIdVersTypeAnnotation,
+  type AnnotationManuelleTrade,
+} from '@/types/annotationTrade';
 import { nettoyerEtTrierBougies } from '@/lib/chartDataHelper';
 import { useUIStore } from '@/store';
 import type { BoundingBoxYOLO } from '@/types/dataset';
@@ -183,7 +189,72 @@ const CONFIG_OUTILS: Record<string, {
     instructions: ['🔍 Cliquez sur un setup ou utilisez les boutons ◀ / ▶ pour inspecter les S/R, UOP et TP'],
     couleurPreview: '#06b6d4',
   },
+  // Outils d'annotation vérité terrain (Overmitigation, Ligne de Départ, Purge/BOS, Aimant TP)
+  'annot-overmitigation': {
+    ancres: 2,
+    instructions: [
+      '🟠 Overmitigation : cliquez sur le premier coin de la zone travaillée',
+      '🟠 Overmitigation : cliquez sur le coin opposé pour fermer la zone',
+    ],
+    couleurPreview: '#f59e0b',
+  },
+  'annot-ligne-depart': {
+    ancres: 2,
+    instructions: [
+      '🔵 Ligne de Départ : cliquez au début du bloc de bougies de départ',
+      '🔵 Ligne de Départ : cliquez à la fin du bloc pour fermer la boîte',
+    ],
+    couleurPreview: '#06b6d4',
+  },
+  'annot-point-cle': {
+    ancres: 1,
+    instructions: ['🟣 Point Clé Structure : cliquez sur le sommet/creux de Purge ou BOS'],
+    couleurPreview: '#a855f7',
+  },
+  'annot-aimant-tp': {
+    ancres: 1,
+    instructions: ['🎯 Aimant TP : cliquez sur le repère exact utilisé pour poser ton Take Profit'],
+    couleurPreview: '#10b981',
+  },
 };
+
+/**
+ * Convertit un timestamp d'annotation (en secondes Unix) en coordonnée pixel X.
+ * Si le timestamp provient d'une autre unité de temps (ex: tracé en H1 affiché en H4),
+ * projette automatiquement sur la bougie la plus proche via `logicalToCoordinate`.
+ */
+function convertirTempsAnnotationEnPixelX(
+  tsSec: number,
+  chart: IChartApi,
+  bougies: Array<{ time: number | string }>,
+  indexCourant: number
+): number | null {
+  const timeScale = chart.timeScale();
+  const xDirect = timeScale.timeToCoordinate(tsSec as Time);
+  if (xDirect !== null && Number.isFinite(xDirect)) return xDirect;
+
+  if (!bougies || bougies.length === 0) return null;
+  const maxIdx = Math.min(bougies.length - 1, Math.max(0, indexCourant));
+
+  // Recherche binaire de la bougie dont le timestamp est <= tsSec
+  let g = 0;
+  let d = maxIdx;
+  let idxProche = 0;
+  while (g <= d) {
+    const m = (g + d) >> 1;
+    const tm = normaliserTempsAnnotationEnSecondes(bougies[m].time);
+    if (tm <= tsSec) {
+      idxProche = m;
+      g = m + 1;
+    } else {
+      d = m - 1;
+    }
+  }
+
+  const xLog = timeScale.logicalToCoordinate(idxProche as any);
+  if (xLog !== null && Number.isFinite(xLog)) return xLog;
+  return null;
+}
 
 interface BacktestChartProps {
   activeTool: string | null;
@@ -237,6 +308,11 @@ export const BacktestChart = React.forwardRef<
   const chargerScriptsIndicateurs = useBacktestStore((s) => s.chargerScriptsIndicateurs);
   const toggleVisibiliteScript = useBacktestStore((s) => s.toggleVisibiliteScript);
   const retirerScriptDuGraphique = useBacktestStore((s) => s.retirerScriptDuGraphique);
+  const annotationsManuelles = useBacktestStore((s) => s.annotationsManuelles);
+  const annotationSelectionneeId = useBacktestStore((s) => s.annotationSelectionneeId);
+  const ajouterAnnotationManuelle = useBacktestStore((s) => s.ajouterAnnotationManuelle);
+  const supprimerAnnotationManuelle = useBacktestStore((s) => s.supprimerAnnotationManuelle);
+  const setAnnotationSelectionneeId = useBacktestStore((s) => s.setAnnotationSelectionneeId);
 
   // 📅 Annonces économiques collées à la barre de temps (style TradingView, 100 % hors-ligne 2000–2026)
   const [afficherAnnoncesEco, setAfficherAnnoncesEco] = useState<boolean>(true);
@@ -938,6 +1014,8 @@ export const BacktestChart = React.forwardRef<
     surbrillanceSMCActive,
     setupSandboxDiagnostic,
     zoneSandboxSelectionneeId,
+    annotationsManuelles,
+    annotationSelectionneeId,
   });
 
   const rafOverlayRef = useRef<number | null>(null);
@@ -960,6 +1038,8 @@ export const BacktestChart = React.forwardRef<
       surbrillanceSMCActive,
       setupSandboxDiagnostic,
       zoneSandboxSelectionneeId,
+      annotationsManuelles,
+      annotationSelectionneeId,
     };
     // Coalesce le redessin dans 1 seul requestAnimationFrame par frame (évite 3 tracés par tic)
     planifierRedessinOverlay();
@@ -980,6 +1060,8 @@ export const BacktestChart = React.forwardRef<
     surbrillanceSMCActive,
     setupSandboxDiagnostic,
     zoneSandboxSelectionneeId,
+    annotationsManuelles,
+    annotationSelectionneeId,
   ]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ─── Rendu overlay : P&L actif + positions canvas + prévisualisation ─────────
@@ -1004,6 +1086,8 @@ export const BacktestChart = React.forwardRef<
       setupSMCDiagnostic: currentSMCSetup,
       setupSMCSimule: currentSimulatedSetup,
       surbrillanceSMCActive: currentSurbrillance,
+      annotationsManuelles: currentAnnotations,
+      annotationSelectionneeId: currentAnnotSelectedId,
     } = stateRef.current;
 
     const chart = chartRef.current;
@@ -1110,6 +1194,88 @@ export const BacktestChart = React.forwardRef<
       dessinerPositionCanvas(ctx, chart, series, pos, selectedId === pos.id, currentData);
     }
 
+    // 1️⃣.bis Dessin des Annotations Vérité Terrain (Overmitigation, Ligne Départ, Purge/BOS, Aimant TP)
+    if (currentAnnotations && currentAnnotations.length > 0) {
+      for (const annot of currentAnnotations) {
+        const cfgAnnot = CONFIG_ANNOTATIONS_MANUELLES[annot.type];
+        if (!cfgAnnot) continue;
+        const estSelectionnee = annot.id === currentAnnotSelectedId;
+
+        const x1 = convertirTempsAnnotationEnPixelX(annot.tempsDebut, chart, currentData, currentIndex);
+        const x2 = convertirTempsAnnotationEnPixelX(annot.tempsFin, chart, currentData, currentIndex);
+        const yHaut = series.priceToCoordinate(annot.prixHaut);
+        const yBas = series.priceToCoordinate(annot.prixBas);
+        if (x1 === null || yHaut === null || yBas === null) continue;
+
+        ctx.save();
+        if (annot.forme === 'rectangle') {
+          const xGauche = Math.min(x1, x2 ?? x1);
+          const xDroite = Math.max(x1, x2 ?? x1);
+          // Garde une largeur minimale visible quand une boîte H1 est affichée sur H4
+          const largeur = Math.max(10, xDroite - xGauche);
+          const yTop = Math.min(yHaut, yBas);
+          const hauteur = Math.max(8, Math.abs(yBas - yHaut));
+
+          ctx.fillStyle = cfgAnnot.couleurFond;
+          ctx.fillRect(xGauche, yTop, largeur, hauteur);
+
+          ctx.strokeStyle = estSelectionnee ? '#ffffff' : cfgAnnot.couleurBordure;
+          ctx.lineWidth = estSelectionnee ? 3 : 2;
+          ctx.strokeRect(xGauche, yTop, largeur, hauteur);
+
+          if (estSelectionnee) {
+            ctx.strokeStyle = cfgAnnot.couleurBordure;
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([4, 3]);
+            ctx.strokeRect(xGauche - 3, yTop - 3, largeur + 6, hauteur + 6);
+            ctx.setLineDash([]);
+          }
+
+          // Étiquette compacte au-dessus du coin supérieur gauche
+          const texteBadge = `${cfgAnnot.icone} ${cfgAnnot.labelCourt} [${annot.timeframe}]`;
+          ctx.font = 'bold 10px Inter, system-ui, sans-serif';
+          const textW = ctx.measureText(texteBadge).width;
+          const badgeY = Math.max(16, yTop - 4);
+          ctx.fillStyle = cfgAnnot.couleurBordure;
+          ctx.fillRect(xGauche, badgeY - 13, textW + 10, 14);
+          ctx.fillStyle = '#0f172a';
+          ctx.fillText(texteBadge, xGauche + 5, badgeY - 3);
+        } else {
+          // Point Clé Structure ou Aimant TP : point + ligne horizontale de repère
+          const yNiveau = (yHaut + yBas) * 0.5;
+          const xFinLigne = Math.min(canvas.width - 12, x1 + 170);
+
+          ctx.strokeStyle = cfgAnnot.couleurBordure;
+          ctx.lineWidth = estSelectionnee ? 2.5 : 1.75;
+          ctx.setLineDash([6, 4]);
+          ctx.beginPath();
+          ctx.moveTo(x1, yNiveau);
+          ctx.lineTo(xFinLigne, yNiveau);
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.beginPath();
+          ctx.arc(x1, yNiveau, estSelectionnee ? 7.5 : 5.5, 0, Math.PI * 2);
+          ctx.fillStyle = cfgAnnot.couleurBordure;
+          ctx.fill();
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+
+          const texteBadge = `${cfgAnnot.icone} ${cfgAnnot.labelCourt} [${annot.timeframe}]`;
+          ctx.font = 'bold 10px Inter, system-ui, sans-serif';
+          const textW = ctx.measureText(texteBadge).width;
+          const badgeX = Math.min(canvas.width - textW - 14, x1 + 10);
+          const badgeY = Math.max(16, yNiveau - 7);
+          ctx.fillStyle = cfgAnnot.couleurBordure;
+          ctx.fillRect(badgeX, badgeY - 12, textW + 10, 14);
+          ctx.fillStyle = '#0f172a';
+          ctx.fillText(texteBadge, badgeX + 5, badgeY - 2);
+        }
+        ctx.restore();
+      }
+    }
+
     // 2️⃣ Ombrage dynamique P&L de la position active du store (uniquement si déclenchée !)
     if (currentPos && currentPos.estDeclenchee && currentIndex < currentData.length) {
       const bougieActuelle = currentData[currentIndex];
@@ -1175,10 +1341,23 @@ export const BacktestChart = React.forwardRef<
 
       if (ancres.length >= 1) {
         const derniere = ancres[ancres.length - 1];
-        ctx.beginPath();
-        ctx.moveTo(derniere.px, derniere.py);
-        ctx.lineTo(souris.x, souris.y);
-        ctx.stroke();
+        if (currentTool === 'annot-overmitigation' || currentTool === 'annot-ligne-depart') {
+          // Prévisualisation directe du rectangle d'annotation en cours de tracé
+          const x = Math.min(derniere.px, souris.x);
+          const y = Math.min(derniere.py, souris.y);
+          const w = Math.abs(souris.x - derniere.px);
+          const h = Math.abs(souris.y - derniere.py);
+          ctx.fillStyle = couleur;
+          ctx.globalAlpha = 0.16;
+          ctx.fillRect(x, y, w, h);
+          ctx.globalAlpha = 0.9;
+          ctx.strokeRect(x, y, w, h);
+        } else {
+          ctx.beginPath();
+          ctx.moveTo(derniere.px, derniere.py);
+          ctx.lineTo(souris.x, souris.y);
+          ctx.stroke();
+        }
       }
       ctx.restore();
     }
@@ -2054,7 +2233,9 @@ export const BacktestChart = React.forwardRef<
       // Suppression : Delete ou Backspace
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
-        if (positionSelectionneeId) {
+        if (annotationSelectionneeId) {
+          supprimerAnnotationManuelle(annotationSelectionneeId);
+        } else if (positionSelectionneeId) {
           setPositionsCanvas((prev) => prev.filter((p) => p.id !== positionSelectionneeId));
           setPositionSelectionneeId(null);
         } else if (idDessinSelectionne) {
@@ -2065,7 +2246,14 @@ export const BacktestChart = React.forwardRef<
     };
     window.addEventListener('keydown', gererTouche);
     return () => window.removeEventListener('keydown', gererTouche);
-  }, [activeTool, idDessinSelectionne, positionSelectionneeId, dupliquerDessinSelectionne]);
+  }, [
+    activeTool,
+    idDessinSelectionne,
+    positionSelectionneeId,
+    annotationSelectionneeId,
+    supprimerAnnotationManuelle,
+    dupliquerDessinSelectionne,
+  ]);
 
   // ─── Gestion outil de dessin actif ───────────────────────────────────────────
   useEffect(() => {
@@ -2473,6 +2661,33 @@ export const BacktestChart = React.forwardRef<
           );
           // Sélectionner immédiatement pour pouvoir manipuler les poignées
           setPositionSelectionneeId('active-position');
+        } else if (outilIdVersTypeAnnotation(activeTool) !== null) {
+          // ─ Outil d'annotation vérité terrain (Overmitigation, Ligne Départ, Purge/BOS, Aimant TP) ─
+          const typeAnnot = outilIdVersTypeAnnotation(activeTool)!;
+          const cfgAnnot = CONFIG_ANNOTATIONS_MANUELLES[typeAnnot];
+          const t0 = normaliserTempsAnnotationEnSecondes(ancresFinales[0].time);
+          const t1 = normaliserTempsAnnotationEnSecondes(
+            ancresFinales[ancresFinales.length - 1].time
+          );
+          const p0 = ancresFinales[0].price;
+          const p1 = ancresFinales[ancresFinales.length - 1].price;
+
+          const nouvelleAnnotation: AnnotationManuelleTrade = {
+            id: `annot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+            type: typeAnnot,
+            forme: cfgAnnot.forme,
+            timeframe,
+            tempsDebut: Math.min(t0, t1),
+            tempsFin: Math.max(t0, t1),
+            prixBas: Math.min(p0, p1),
+            prixHaut: Math.max(p0, p1),
+            creeLe: new Date().toISOString(),
+          };
+          ajouterAnnotationManuelle(nouvelleAnnotation);
+          useUIStore.getState().addToast(
+            `${cfgAnnot.icone} ${cfgAnnot.labelCourt} marqué (${timeframe})`,
+            'success'
+          );
         } else {
           // ─ Outil bibliothèque ─
           const ancresLibrairie = ancresFinales.map((a) => ({ time: a.time, price: a.price }));
@@ -2545,11 +2760,55 @@ export const BacktestChart = React.forwardRef<
       setPositionSelectionneeId(idClique);
       if (idClique) {
         setIdDessinSelectionne(null);
+        setAnnotationSelectionneeId(null);
         return;
       }
 
-      // Clic direct sur un setup SMC sur le graphique en mode curseur normal
+      // Hit-test sur les annotations vérité terrain posées sur le graphique
       const chart = chartRef.current;
+      const series = seriesRef.current;
+      if (chart && series) {
+        const annots = stateRef.current.annotationsManuelles || [];
+        const data = stateRef.current.donneesCompletes || [];
+        const idxCur = stateRef.current.indexCourant;
+        let annotTrouvee: string | null = null;
+
+        for (let idxA = annots.length - 1; idxA >= 0; idxA--) {
+          const a = annots[idxA];
+          const x1 = convertirTempsAnnotationEnPixelX(a.tempsDebut, chart, data, idxCur);
+          const x2 = convertirTempsAnnotationEnPixelX(a.tempsFin, chart, data, idxCur);
+          const yH = series.priceToCoordinate(a.prixHaut);
+          const yB = series.priceToCoordinate(a.prixBas);
+          if (x1 === null || yH === null || yB === null) continue;
+
+          if (a.forme === 'point_niveau') {
+            const yNiv = (yH + yB) * 0.5;
+            const distPoint = Math.hypot(px - x1, py - yNiv);
+            const surLigne = px >= x1 - 8 && px <= x1 + 175 && Math.abs(py - yNiv) <= 10;
+            if (distPoint <= 16 || surLigne) {
+              annotTrouvee = a.id;
+              break;
+            }
+          } else {
+            const xG = Math.min(x1, x2 ?? x1) - 6;
+            const xD = Math.max(Math.max(x1, x2 ?? x1), xG + 14) + 6;
+            const yT = Math.min(yH, yB) - 6;
+            const yBot = Math.max(yH, yB) + 6;
+            if (px >= xG && px <= xD && py >= yT && py <= yBot) {
+              annotTrouvee = a.id;
+              break;
+            }
+          }
+        }
+
+        setAnnotationSelectionneeId(annotTrouvee);
+        if (annotTrouvee) {
+          setIdDessinSelectionne(null);
+          return;
+        }
+      }
+
+      // Clic direct sur un setup SMC sur le graphique en mode curseur normal
       if (!chart) return;
       const logical = chart.timeScale().coordinateToLogical(px);
       if (logical === null) return;

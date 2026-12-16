@@ -49,6 +49,7 @@ export function BacktestTradeModal({
   const activerFraisCourtier = useBacktestStore((s) => s.activerFraisCourtier);
   const spreadPips = useBacktestStore((s) => s.spreadPips);
   const commissionPips = useBacktestStore((s) => s.commissionPips);
+  const annotationsManuelles = useBacktestStore((s) => s.annotationsManuelles);
   const addToast = useUIStore((s) => s.addToast);
 
   // Stratégie sélectionnée
@@ -186,8 +187,8 @@ export function BacktestTradeModal({
           }]
         : [];
 
-      // Contexte pour le Replay automatique
-      const contextReplay = {
+      // Contexte pour le Replay automatique (inclut les annotations vérité terrain si tracées)
+      const contextReplay: Record<string, any> = {
         pair: paire,
         annee,
         timeframe,
@@ -198,6 +199,12 @@ export function BacktestTradeModal({
         direction: position.direction,
         dureeEstimeeHeures: position.dureeEstimeeHeures,
         dureeEstimeeBougies: position.dureeEstimeeBougies,
+        ...(annotationsManuelles.length > 0
+          ? {
+              annotations_manuelles: annotationsManuelles,
+              annotations_mise_a_jour_le: new Date().toISOString(),
+            }
+          : {}),
       };
 
       if (!estCloturee) {
@@ -306,6 +313,18 @@ export function BacktestTradeModal({
           };
 
           const existingTrade = trades.find((t) => t.id === tradeId);
+          if (annotationsManuelles.length > 0) {
+            const baseCtx =
+              existingTrade?.backtest_context && typeof existingTrade.backtest_context === 'object'
+                ? existingTrade.backtest_context
+                : contextReplay;
+            updatePayload.backtest_context = {
+              ...baseCtx,
+              annotations_manuelles: annotationsManuelles,
+              annotations_mise_a_jour_le: new Date().toISOString(),
+            };
+          }
+
           if (existingTrade) {
             localUpdateTrade(tradeId, {
               ...existingTrade,
@@ -316,10 +335,17 @@ export function BacktestTradeModal({
           }
 
           // Mise en file d'attente Supabase (UPDATE garanti sur le même ID)
+          const champsExistants = existingTrade ? { ...(existingTrade as any) } : {};
+          delete champsExistants.steps;
+          delete champsExistants.images;
+          delete champsExistants.reasons;
           ajouterALaFile({
             tradeId,
             action: 'UPDATE',
-            tradeData: updatePayload,
+            tradeData: {
+              ...champsExistants,
+              ...updatePayload,
+            },
             images: imagesPayload,
           });
         } else {
@@ -500,6 +526,13 @@ export function BacktestTradeModal({
               <div className="flex items-center justify-between pt-1 border-t border-white/5 text-xs text-gray-400">
                 <span>R:R Réalisé {impactFrais.fraisTotalPips > 0 ? 'Net' : ''} : <strong className="text-white font-mono">{rrRealise}R</strong></span>
                 <span>Résultat : <strong className={cn("uppercase", position.resultat === 'missed' ? 'text-amber-400 font-bold' : 'text-white')}>{position.resultat === 'missed' ? '🟡 Missed (Non déclenché)' : position.resultat}</strong></span>
+              </div>
+            )}
+
+            {annotationsManuelles.length > 0 && (
+              <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/30 text-[11px] text-amber-200">
+                <span>🏷️ Marqueurs Vérité Terrain joints à ce trade</span>
+                <span className="font-mono font-bold text-amber-300">{annotationsManuelles.length}</span>
               </div>
             )}
 

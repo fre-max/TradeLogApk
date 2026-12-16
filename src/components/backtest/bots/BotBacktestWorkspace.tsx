@@ -11,11 +11,27 @@ import {
   type FiltreAutorouteFvg,
   type FiltreMaturiteLtf,
   type FiltreStructureBosD1,
+  type ModeCarpetBot1,
   type ModeEntreeGroupe1,
   type ModeEntreeGroupe2,
   type ModeMoneyManagementBot1,
+  type ModePropulseurTome4,
 } from '@/lib/indicators/favoris/bot1MacroFractal';
 import { executerSimulationBot2PortefeuillePrix } from '@/lib/indicators/favoris/bot2PortefeuillePrix';
+import {
+  executerSimulationBot3LigneDepartUop,
+  type ModeExecutionBot3,
+  type ModeMoneyManagementBot3,
+  type ModePlacementTPBot3,
+  type ProfilStrategieBot3,
+  type TimeframeLigneDepartBot3,
+  type VersionMoteurBot3,
+} from '@/lib/indicators/favoris/bot3LigneDepartUop';
+import { type VersionHistoriqueBot1 } from '@/lib/indicators/favoris/bot1_versions';
+import {
+  PRESETS_VERSIONS_BOT3,
+  type VersionHistoriqueBot3,
+} from '@/lib/indicators/favoris/bot3_versions';
 import {
   recupererIndicateursStockes,
   sauvegarderIndicateurStocke,
@@ -120,8 +136,10 @@ export function BotBacktestWorkspace() {
     return sessions.length > 0 ? sessions[0] : null;
   }, [sessions, sessionActiveId]);
 
-  // ─── Sélecteur du Moteur de Bot (Orchestrateur SMC vs Bot 1 Macro vs Bot 2 Prix) ───
-  const [moteurBotActif, setMoteurBotActif] = useState<'ORCHESTRATEUR_SMC' | 'BOT1_MACRO' | 'BOT2_PRIX'>('BOT1_MACRO');
+  // ─── Sélecteur du Moteur de Bot (Bot 1 Macro vs Bot 3 Ligne Départ vs Bot 2 Prix vs Orchestrateur SMC) ───
+  const [moteurBotActif, setMoteurBotActif] = useState<
+    'ORCHESTRATEUR_SMC' | 'BOT1_MACRO' | 'BOT2_PRIX' | 'BOT3_LIGNE_DEPART'
+  >('BOT3_LIGNE_DEPART');
 
   // Réglages simples de Bot 1 — Macro-Fractal
   // Paramètres Bot 1 — Architecture en 3 Sections (Biais + BOS D1 -> Entrée & R:R -> Pendant la Guerre)
@@ -130,7 +148,7 @@ export function BotBacktestWorkspace() {
   const [bot1ActiverEurUs, setBot1ActiverEurUs] = useState<boolean>(true);
   const [bot1FiltreBosD1, setBot1FiltreBosD1] = useState<FiltreStructureBosD1>('EXCLURE_ALIGNE_BOS2_PLUS');
   const [bot1FiltreAutorouteFvg, setBot1FiltreAutorouteFvg] = useState<FiltreAutorouteFvg>('MAX_1_FVG');
-  const [bot1FiltreMaturiteLtf, setBot1FiltreMaturiteLtf] = useState<FiltreMaturiteLtf>('WYCKOFF_MICRO_W_H1');
+  const [bot1FiltreMaturiteLtf, setBot1FiltreMaturiteLtf] = useState<FiltreMaturiteLtf>('MICROW_OU_LIGNE_DEPART_3B');
   const [bot1ModeGroupe1, setBot1ModeGroupe1] = useState<ModeEntreeGroupe1>('MICRO_RETEST_25_TP25R');
   const [bot1ModeGroupe2, setBot1ModeGroupe2] = useState<ModeEntreeGroupe2>('FRACTIONNE_50_OB');
   const [bot1FenetreG1, setBot1FenetreG1] = useState<number>(5);
@@ -139,29 +157,147 @@ export function BotBacktestWorkspace() {
   const [bot1DureeMaxG1, setBot1DureeMaxG1] = useState<number>(20);
   const [bot1DureeMaxG2, setBot1DureeMaxG2] = useState<number>(10);
   const [bot1ModeMM, setBot1ModeMM] = useState<ModeMoneyManagementBot1>('DRAWDOWN_SCALING');
-  const [bot1VersionPreset, setBot1VersionPreset] = useState<'v2.2' | 'v2.3' | 'v2.4'>('v2.4');
+  const [bot1ModeCarpet, setBot1ModeCarpet] = useState<ModeCarpetBot1>('TRAIL_FVG_D1_REPLI_H4_48H');
+  const [bot1PartCarpetPct, setBot1PartCarpetPct] = useState<number>(15);
+  const [bot1ModePropulseur, setBot1ModePropulseur] = useState<ModePropulseurTome4>('SOUPAPE_G_3R_BOOST50');
+  const [bot1VersionPreset, setBot1VersionPreset] = useState<VersionHistoriqueBot1>('v2.6-carpet');
 
   // Applique en 1 clic les réglages exacts d'une version historique validée de Bot 1
-  const appliquerPresetVersionBot1 = (version: 'v2.2' | 'v2.3' | 'v2.4') => {
+  const appliquerPresetVersionBot1 = (version: VersionHistoriqueBot1) => {
     setBot1VersionPreset(version);
     setBot1FiltreBosD1('EXCLURE_ALIGNE_BOS2_PLUS');
-    setBot1ModeGroupe1('MICRO_RETEST_25_TP25R');
     setBot1ModeGroupe2('FRACTIONNE_50_OB');
     if (version === 'v2.2') {
+      setBot1ModeGroupe1('MICRO_RETEST_25_TP25R');
       setBot1FiltreAutorouteFvg('DESACTIVE');
       setBot1FiltreMaturiteLtf('DESACTIVE');
       setBot1ModeMM('FIXE');
+      setBot1ModeCarpet('DESACTIVE');
+      setBot1ModePropulseur('DESACTIVE');
       addToast('⏪ Bot 1 v2.2 Baseline chargé (BOS D1 seul, Risque fixe).', 'info');
     } else if (version === 'v2.3') {
+      setBot1ModeGroupe1('MICRO_RETEST_25_TP25R');
       setBot1FiltreAutorouteFvg('MAX_1_FVG');
       setBot1FiltreMaturiteLtf('DESACTIVE');
       setBot1ModeMM('FIXE');
+      setBot1ModeCarpet('DESACTIVE');
+      setBot1ModePropulseur('DESACTIVE');
       addToast('🛣️ Bot 1 v2.3 chargé (+ Autoroute <= 1 FVG, Risque fixe).', 'info');
-    } else {
+    } else if (version === 'v2.4') {
+      setBot1ModeGroupe1('MICRO_RETEST_25_TP25R');
       setBot1FiltreAutorouteFvg('MAX_1_FVG');
       setBot1FiltreMaturiteLtf('WYCKOFF_MICRO_W_H1');
       setBot1ModeMM('DRAWDOWN_SCALING');
-      addToast('🏆 Bot 1 v2.4 chargé (+ Wyckoff Micro-W H1 + Drawdown Scaling).', 'success');
+      setBot1ModeCarpet('DESACTIVE');
+      setBot1ModePropulseur('DESACTIVE');
+      addToast('🏆 Bot 1 v2.4 chargé (+ Wyckoff Micro-W H1 + Drawdown Scaling).', 'info');
+    } else if (version === 'v2.5-cadence') {
+      setBot1ModeGroupe1('LIGNE_DEPART_3B_RETEST_LIMITE');
+      setBot1FiltreAutorouteFvg('MAX_1_FVG');
+      setBot1FiltreMaturiteLtf('DESACTIVE');
+      setBot1ModeMM('DRAWDOWN_SCALING');
+      setBot1ModeCarpet('DESACTIVE');
+      setBot1ModePropulseur('DESACTIVE');
+      addToast('⚡ Bot 1 v2.5 Cadence chargé (Ligne de Départ 3B H4 + Retest Limite · Haut Volume).', 'success');
+    } else if (version === 'v2.6-carpet') {
+      setBot1ModeGroupe1('MICRO_RETEST_25_TP25R');
+      setBot1FiltreAutorouteFvg('MAX_1_FVG');
+      setBot1FiltreMaturiteLtf('MICROW_OU_LIGNE_DEPART_3B');
+      setBot1ModeMM('DRAWDOWN_SCALING');
+      setBot1ModeCarpet('TRAIL_FVG_D1_REPLI_H4_48H');
+      setBot1PartCarpetPct(15);
+      setBot1ModePropulseur('SOUPAPE_G_3R_BOOST50');
+      addToast('🧶 Bot 1 v2.6 Carpet + Propulseur Tome 4 chargé.', 'success');
+    } else {
+      setBot1ModeGroupe1('MICRO_RETEST_25_TP25R');
+      setBot1FiltreAutorouteFvg('MAX_1_FVG');
+      setBot1FiltreMaturiteLtf('MICROW_OU_LIGNE_DEPART_3B');
+      setBot1ModeMM('DRAWDOWN_SCALING');
+      setBot1ModeCarpet('DESACTIVE');
+      setBot1ModePropulseur('DESACTIVE');
+      addToast('🚀 Bot 1 v2.5 chargé (+ Micro-W H1 OU Ligne de Départ 3B · PF 1.42 CAL=OOS · +151.7R).', 'success');
+    }
+  };
+
+  // Réglages de Bot 3 v1.1 — Bassin Overmitigation Cumulée & Ligne de Départ (3 Bougies H4/H1)
+  const [bot3VersionPreset, setBot3VersionPreset] = useState<VersionHistoriqueBot3>('v1.1-cadence-om');
+  const [bot3VersionMoteur, setBot3VersionMoteur] = useState<VersionMoteurBot3>('v1.1');
+  const [bot3TimeframeLD, setBot3TimeframeLD] = useState<TimeframeLigneDepartBot3>('H4');
+  const [bot3ModeTP, setBot3ModeTP] = useState<ModePlacementTPBot3>('PIVOT_EQUILIBRE_BASSIN_OM');
+  const [bot3FenetreBassinH4, setBot3FenetreBassinH4] = useState<number>(75);
+  const [bot3Profil, setBot3Profil] = useState<ProfilStrategieBot3>('CADENCE_RETEST_LIMITE');
+  const [bot3ModeExec, setBot3ModeExec] = useState<ModeExecutionBot3>('RETEST_LIMITE_BORD');
+  const [bot3OverlapPct, setBot3OverlapPct] = useState<number>(30);
+  const [bot3MaxTaille, setBot3MaxTaille] = useState<number>(2.0);
+  const [bot3MinUopDevant, setBot3MinUopDevant] = useState<number>(1.0);
+  const [bot3MaxUopOppose, setBot3MaxUopOppose] = useState<number>(0.75);
+  const [bot3ExigerPurgeBos, setBot3ExigerPurgeBos] = useState<boolean>(false);
+  const [bot3TurboMacro, setBot3TurboMacro] = useState<boolean>(false);
+  const [bot3RRCible, setBot3RRCible] = useState<number>(2.45);
+  const [bot3Carpet15, setBot3Carpet15] = useState<boolean>(false);
+  const [bot3ModeMM, setBot3ModeMM] = useState<ModeMoneyManagementBot3>('DRAWDOWN_SCALING');
+
+  // Applique en 1 clic n'importe quelle version archivée de Bot 3 (v1.0 ou v1.1)
+  const appliquerPresetVersionBot3 = (ver: VersionHistoriqueBot3) => {
+    setBot3VersionPreset(ver);
+    const preset = PRESETS_VERSIONS_BOT3[ver];
+    const p = preset.parametres;
+    setBot3VersionMoteur(p.versionMoteur ?? 'v1.1');
+    setBot3TimeframeLD(p.timeframeLigneDepart ?? 'H4');
+    setBot3ModeTP(p.modePlacementTP ?? 'PIVOT_EQUILIBRE_BASSIN_OM');
+    setBot3Profil(p.profilStrategie ?? 'CADENCE_RETEST_LIMITE');
+    setBot3ModeExec(p.modeExecution ?? 'RETEST_LIMITE_BORD');
+    setBot3OverlapPct(p.seuilOverlapPourcent ?? 30);
+    setBot3ExigerPurgeBos(Boolean(p.exigerPurgeEtLegerBos ?? false));
+    setBot3RRCible(p.ratioRRCible ?? 2.45);
+    setBot3ModeMM(p.modeMoneyManagement ?? 'DRAWDOWN_SCALING');
+    addToast(`${preset.nomCourt} : ${preset.description}`, 'success');
+  };
+
+  const appliquerProfilBot3 = (nouveauProfil: ProfilStrategieBot3) => {
+    setBot3Profil(nouveauProfil);
+    if (nouveauProfil === 'CADENCE_RETEST_LIMITE') {
+      setBot3TimeframeLD('H4');
+      setBot3ModeExec('RETEST_LIMITE_BORD');
+      setBot3OverlapPct(30);
+      setBot3MaxTaille(2.0);
+      setBot3MinUopDevant(1.0);
+      setBot3MaxUopOppose(0.75);
+      setBot3ExigerPurgeBos(false);
+      setBot3RRCible(2.45);
+      addToast('⚡ Bot 3 : Mode Cadence Élargie / Retest Limite activé (SL court sur bord 3B).', 'success');
+    } else if (nouveauProfil === 'CADENCE_PURGE_ELARGIE') {
+      setBot3TimeframeLD('H4');
+      setBot3ModeExec('CASSURE_FRACTALE_H1');
+      setBot3OverlapPct(30);
+      setBot3MaxTaille(2.0);
+      setBot3MinUopDevant(0.9);
+      setBot3MaxUopOppose(0.8);
+      setBot3ExigerPurgeBos(true);
+      setBot3RRCible(2.2);
+      addToast('⚖️ Bot 3 : Mode Cadence Purge + BOS Élargie activé.', 'info');
+    } else if (nouveauProfil === 'SNIPER_CHIRURGICAL') {
+      setBot3TimeframeLD('H4');
+      setBot3ModeExec('CASSURE_FRACTALE_H1');
+      setBot3OverlapPct(42);
+      setBot3MaxTaille(1.95);
+      setBot3MinUopDevant(1.1);
+      setBot3MaxUopOppose(0.65);
+      setBot3ExigerPurgeBos(true);
+      setBot3RRCible(2.2);
+      addToast('🎯 Bot 3 : Mode Sniper Chirurgical activé (Purge+BOS + Overlap >= 42% · WR OOS 40.6% · PF OOS 1.31).', 'success');
+    } else if (nouveauProfil === 'FRACTAL_H1_BASSIN_OM') {
+      setBot3VersionMoteur('v1.1');
+      setBot3TimeframeLD('HYBRIDE_H4_OU_H1');
+      setBot3ModeTP('PIVOT_EQUILIBRE_BASSIN_OM');
+      setBot3ModeExec('CASSURE_FRACTALE_H1');
+      setBot3OverlapPct(42);
+      setBot3MaxTaille(1.95);
+      setBot3MinUopDevant(0.85);
+      setBot3MaxUopOppose(0.65);
+      setBot3ExigerPurgeBos(true);
+      setBot3RRCible(2.4);
+      addToast('🔬 Bot 3 v1.1 : Ligne de Départ Fractale H1/H4 + Bassin Overmitigé activée !', 'success');
     }
   };
 
@@ -339,6 +475,7 @@ export function BotBacktestWorkspace() {
           bot1FiltreMaturiteLtf !== 'DESACTIVE' ||
           bot1ModeGroupe1 === 'DIRECT_H1_6B' ||
           bot1ModeGroupe1 === 'MICRO_RETEST_25_TP25R' ||
+          bot1ModeGroupe1 === 'LIGNE_DEPART_3B_RETEST_LIMITE' ||
           bot1ModeGroupe2 === 'BOS_H1_APRES_H4' ||
           bot1ModeGroupe2 === 'FRACTIONNE_50_OB';
         tfSession = utiliseH1 ? 'D1➔H4➔H1' : 'D1➔H4';
@@ -365,6 +502,37 @@ export function BotBacktestWorkspace() {
             dureeMaxTradeJours: bot1DureeMaxG1,
             dureeMaxTradeVixJours: bot1DureeMaxG2,
             modeMoneyManagement: bot1ModeMM,
+            modeCarpet: bot1ModeCarpet,
+            partCarpetPourcent: bot1PartCarpetPct,
+            modePropulseurTome4: bot1ModePropulseur,
+          },
+        });
+      } else if (moteurBotActif === 'BOT3_LIGNE_DEPART') {
+        tfSession = bot3TimeframeLD === 'H4' ? 'H4➔H1' : `H4➔LD_${bot3TimeframeLD}`;
+        rapport = executerSimulationBot3LigneDepartUop(donneesCompletes, {
+          donneesM1: donneesM1 && donneesM1.length > 200 ? donneesM1 : undefined,
+          paire: paireActuelle,
+          timeframe: timeframeActuel,
+          capitalInitial,
+          risquePourcent,
+          spreadPips,
+          commissionPips,
+          parametresBot3: {
+            versionMoteur: bot3VersionMoteur,
+            timeframeLigneDepart: bot3TimeframeLD,
+            modePlacementTP: bot3ModeTP,
+            fenetreBassinOvermitigationH4: bot3FenetreBassinH4,
+            profilStrategie: bot3Profil,
+            modeExecution: bot3ModeExec,
+            seuilOverlapPourcent: bot3OverlapPct,
+            maxRatioTailleBougies: bot3MaxTaille,
+            minAutorouteDevantAtr: bot3MinUopDevant,
+            maxAutorouteOpposeeAtr: bot3MaxUopOppose,
+            exigerPurgeEtLegerBos: bot3ExigerPurgeBos,
+            activerTurboMacroOptionnel: bot3TurboMacro,
+            ratioRRCible: bot3RRCible,
+            activerCarpetRunner15: bot3Carpet15,
+            modeMoneyManagement: bot3ModeMM,
           },
         });
       } else if (moteurBotActif === 'BOT2_PRIX') {
@@ -418,20 +586,30 @@ export function BotBacktestWorkspace() {
     }
   };
 
-  // ─── Action : Ouvrir Bot 1 ou Bot 2 directement sur le graphique Replay ──
-  const ouvrirBotVisuelSurReplay = (cible: 'BOT1_MACRO' | 'BOT2_PRIX') => {
+  // ─── Action : Ouvrir Bot 1, Bot 2 ou Bot 3 directement sur le graphique Replay ──
+  const ouvrirBotVisuelSurReplay = (
+    cible: 'BOT1_MACRO' | 'BOT2_PRIX' | 'BOT3_LIGNE_DEPART'
+  ) => {
     if (!donneesCompletes || donneesCompletes.length < 30) {
       addToast('⚠️ Chargez d\'abord les bougies ci-dessus avant d\'ouvrir le Replay visuel.', 'info');
       return;
     }
 
     const idScriptCible =
-      cible === 'BOT1_MACRO' ? 'script-bot1-macro-fractal' : 'script-bot2-portefeuille-prix';
+      cible === 'BOT1_MACRO'
+        ? 'script-bot1-macro-fractal'
+        : cible === 'BOT3_LIGNE_DEPART'
+          ? 'script-bot3-ligne-depart-uop'
+          : 'script-bot2-portefeuille-prix';
 
     // Met à jour la visibilité et les réglages de l'indicateur du bot sélectionné
     const scripts = recupererIndicateursStockes();
     for (const s of scripts) {
-      if (s.id === 'script-bot1-macro-fractal' || s.id === 'script-bot2-portefeuille-prix') {
+      if (
+        s.id === 'script-bot1-macro-fractal' ||
+        s.id === 'script-bot2-portefeuille-prix' ||
+        s.id === 'script-bot3-ligne-depart-uop'
+      ) {
         const estCible = s.id === idScriptCible;
         const nouveauxParams =
           cible === 'BOT1_MACRO' && estCible
@@ -450,21 +628,48 @@ export function BotBacktestWorkspace() {
                 rrCibleD1: bot1RRCibleD1,
                 dureeMaxTradeJours: bot1DureeMaxG1,
                 dureeMaxTradeVixJours: bot1DureeMaxG2,
+                modeCarpet: bot1ModeCarpet,
+                partCarpetPourcent: bot1PartCarpetPct,
                 spreadFraisPips: spreadPips,
                 commissionPips,
               }
-            : cible === 'BOT2_PRIX' && estCible
+            : cible === 'BOT3_LIGNE_DEPART' && estCible
               ? {
                   ...s.parametres,
-                  activerConnorsD1: bot2ActiverConnors,
-                  activerSMCSimpleH4: bot2ActiverSMC,
-                  seuilRSIConnors: bot2SeuilRSI,
-                  swingLengthSMC: bot2SwingSMC,
-                  coussinSLSMCPourcent: bot2CoussinSL,
+                  versionMoteur: bot3VersionMoteur,
+                  timeframeLigneDepart: bot3TimeframeLD,
+                  modePlacementTP: bot3ModeTP,
+                  fenetreBassinOvermitigationH4: bot3FenetreBassinH4,
+                  profilStrategie: bot3Profil,
+                  modeExecution: bot3ModeExec,
+                  seuilOverlapPourcent: bot3OverlapPct,
+                  maxRatioTailleBougies: bot3MaxTaille,
+                  minAutorouteDevantAtr: bot3MinUopDevant,
+                  maxAutorouteOpposeeAtr: bot3MaxUopOppose,
+                  exigerPurgeEtLegerBos: bot3ExigerPurgeBos,
+                  activerTurboMacroOptionnel: bot3TurboMacro,
+                  ratioRRCible: bot3RRCible,
+                  activerCarpetRunner15: bot3Carpet15,
                   spreadFraisPips: spreadPips,
                   commissionPips,
+                  afficherBoiteLigneDepart: true,
+                  afficherCouloirUop: true,
+                  afficherMarqueurPurge: true,
+                  afficherZonesPositions: true,
+                  afficherBandeauStats: true,
                 }
-              : s.parametres;
+              : cible === 'BOT2_PRIX' && estCible
+                ? {
+                    ...s.parametres,
+                    activerConnorsD1: bot2ActiverConnors,
+                    activerSMCSimpleH4: bot2ActiverSMC,
+                    seuilRSIConnors: bot2SeuilRSI,
+                    swingLengthSMC: bot2SwingSMC,
+                    coussinSLSMCPourcent: bot2CoussinSL,
+                    spreadFraisPips: spreadPips,
+                    commissionPips,
+                  }
+                : s.parametres;
 
         sauvegarderIndicateurStocke({
           ...s,
@@ -476,15 +681,18 @@ export function BotBacktestWorkspace() {
     }
     chargerScriptsIndicateurs();
 
-    // Passe le graphique en H1 (pour les entrées LTF H1 de Bot 1) ou H4 si on dispose de M1
+    // Passe le graphique en H4 pour Bot 3 (ou H1 si la Ligne de Départ H1 est activée afin de voir les 3 bougies H1)
+    // ou H1 pour les entrées LTF H1 de Bot 1 si on dispose de M1
     if (donneesM1 && donneesM1.length > 200) {
       const tfCibleReplay =
-        cible === 'BOT1_MACRO' &&
-        (bot1FiltreMaturiteLtf !== 'DESACTIVE' ||
-          bot1ModeGroupe1 === 'DIRECT_H1_6B' ||
-          bot1ModeGroupe1 === 'MICRO_RETEST_25_TP25R' ||
-          bot1ModeGroupe2 === 'BOS_H1_APRES_H4' ||
-          bot1ModeGroupe2 === 'FRACTIONNE_50_OB')
+        (cible === 'BOT3_LIGNE_DEPART' && bot3TimeframeLD !== 'H4') ||
+        (cible === 'BOT1_MACRO' &&
+          (bot1FiltreMaturiteLtf !== 'DESACTIVE' ||
+            bot1ModeGroupe1 === 'DIRECT_H1_6B' ||
+            bot1ModeGroupe1 === 'MICRO_RETEST_25_TP25R' ||
+            bot1ModeGroupe1 === 'LIGNE_DEPART_3B_RETEST_LIMITE' ||
+            bot1ModeGroupe2 === 'BOS_H1_APRES_H4' ||
+            bot1ModeGroupe2 === 'FRACTIONNE_50_OB'))
           ? '1h'
           : '4h';
       const bougiesReplay = agregerBougies(donneesM1, tfCibleReplay);
@@ -495,7 +703,13 @@ export function BotBacktestWorkspace() {
     }
 
     addToast(
-      `👁️ ${cible === 'BOT1_MACRO' ? 'Bot 1 — Macro-Fractal' : 'Bot 2 — Portefeuille Prix'} activé sur le graphique Replay !`,
+      `👁️ ${
+        cible === 'BOT1_MACRO'
+          ? `Bot 1 (${bot1VersionPreset}) — Macro-Fractal`
+          : cible === 'BOT3_LIGNE_DEPART'
+            ? 'Bot 3 — Ligne de Départ 3B & Autoroute UOP'
+            : 'Bot 2 — Portefeuille Prix'
+      } activé sur le graphique Replay !`,
       'success'
     );
     setSearchParams({ mode: 'manuel' });
@@ -835,16 +1049,39 @@ export function BotBacktestWorkspace() {
             Moteur actif :{' '}
             <strong className="text-txt font-semibold">
               {moteurBotActif === 'BOT1_MACRO'
-                ? '🤖 Bot 1 — Macro-Fractal (US 2Y + VIX + SMC H4)'
-                : moteurBotActif === 'BOT2_PRIX'
-                  ? '🤖 Bot 2 — Portefeuille Prix (Connors D1 + SMC V2 Simple)'
-                  : "👑 Chef d'Orchestre SMC (Doji + Shved + UOP)"}
+                ? `🤖 Bot 1 (${bot1VersionPreset}) — Macro-Fractal (US 2Y + VIX + Micro-W / LD 3B)`
+                : moteurBotActif === 'BOT3_LIGNE_DEPART'
+                  ? '🚌 Bot 3 — Sprint Overmitigation & Ligne de Départ (3 Bougies)'
+                  : moteurBotActif === 'BOT2_PRIX'
+                    ? '🤖 Bot 2 — Portefeuille Prix (Connors D1 + SMC V2 Simple)'
+                    : "👑 Chef d'Orchestre SMC (Doji + Shved + UOP)"}
             </strong>
           </span>
         </div>
 
-        {/* Sélecteur des 3 Bots */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+        {/* Sélecteur des 4 Bots */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <button
+            type="button"
+            onClick={() => setMoteurBotActif('BOT3_LIGNE_DEPART')}
+            className={cn(
+              'p-3 rounded-xl border text-left transition-all cursor-pointer space-y-1',
+              moteurBotActif === 'BOT3_LIGNE_DEPART'
+                ? 'bg-cyan-500/15 border-cyan-500 text-txt shadow-xs'
+                : 'bg-bg/60 border-border text-txt2 hover:bg-surface2'
+            )}
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold">🚌 Bot 3 — Ligne de Départ 3B</span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-300 font-semibold">
+                v1.1 Bassin OM
+              </span>
+            </div>
+            <p className="text-[11px] text-txt3 leading-snug">
+              Calibré sur tes 251 trades : Bassin Overmitigé Cumulé (~4.5 ATR) + TP Pivot Intact + Ligne Départ 3B H4/H1.
+            </p>
+          </button>
+
           <button
             type="button"
             onClick={() => setMoteurBotActif('BOT1_MACRO')}
@@ -858,11 +1095,11 @@ export function BotBacktestWorkspace() {
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold">🤖 Bot 1 — Macro-Fractal</span>
               <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-400 font-semibold">
-                Option A
+                v2.5
               </span>
             </div>
             <p className="text-[11px] text-txt3 leading-snug">
-              Étage 1 Macro Quotidien (US 2Y + VIX + Écart 2Y) ➔ Étage 2 Mini-BOS SMC H4. Données 2000–2026 incluses.
+              Biais Macro (US 2Y + VIX + Écart 2Y) + BOS D1 ➔ v2.5 Micro-W H1 + Ligne de Départ 3B (+151.7R).
             </p>
           </button>
 
@@ -924,7 +1161,7 @@ export function BotBacktestWorkspace() {
                   <span className="text-[10px] font-semibold uppercase tracking-wide text-txt3 mr-1">
                     Versions :
                   </span>
-                  {(['v2.2', 'v2.3', 'v2.4'] as const).map((ver) => (
+                  {(['v2.2', 'v2.3', 'v2.4', 'v2.5', 'v2.5-cadence', 'v2.6-carpet'] as const).map((ver) => (
                     <button
                       key={ver}
                       type="button"
@@ -938,7 +1175,10 @@ export function BotBacktestWorkspace() {
                     >
                       {ver === 'v2.2' && 'v2.2 Baseline'}
                       {ver === 'v2.3' && 'v2.3 + Autoroute FVG'}
-                      {ver === 'v2.4' && '🏆 v2.4 + Micro-W & DD Scaling'}
+                      {ver === 'v2.4' && 'v2.4 + Micro-W'}
+                      {ver === 'v2.5' && '🚀 v2.5 + Ligne Départ 3B'}
+                      {ver === 'v2.5-cadence' && '⚡ v2.5 Cadence LD3 Limite'}
+                      {ver === 'v2.6-carpet' && '🧶 v2.6 + Carpet FVG D1'}
                     </button>
                   ))}
                 </div>
@@ -1026,6 +1266,7 @@ export function BotBacktestWorkspace() {
                     className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
                   >
                     <option value="MICRO_RETEST_25_TP25R">🏆 Micro-Retest 25% + TP 2.5R (WR 33.6% · G/DD 5.55)</option>
+                    <option value="LIGNE_DEPART_3B_RETEST_LIMITE">🚌 Ligne de Départ 3B H4 + Retest Limite (898 tr · +77.2R)</option>
                     <option value="DIRECT_H1_6B">🔥 Direct H1 BOS 6b (SL -41% · R:R 7.82)</option>
                     <option value="MINI_BOS_H4">Mini-BOS H4 Classique (Grand TP D1)</option>
                     <option value="D1_DIRECT">Entrée D1 Directe (Open J+1)</option>
@@ -1101,8 +1342,14 @@ export function BotBacktestWorkspace() {
                     onChange={(e) => setBot1FiltreMaturiteLtf(e.target.value as FiltreMaturiteLtf)}
                     className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
                   >
+                    <option value="MICROW_OU_LIGNE_DEPART_3B">
+                      🚀 v2.5 Micro-W H1 OU Ligne Départ 3B (WR 37.4% · PF 1.42 · +151.7R)
+                    </option>
                     <option value="WYCKOFF_MICRO_W_H1">
-                      🏆 Wyckoff Micro-W H1 (Recommandé · WR 38.4% · PF 1.50 · +136.7R)
+                      🏆 v2.4 Wyckoff Micro-W H1 Seul (WR 38.4% · PF 1.50 · +136.7R)
+                    </option>
+                    <option value="LIGNE_DEPART_3B_H1">
+                      🚌 Ligne de Départ 3 Bougies H1 Seule (Overlap &gt;= 35%)
                     </option>
                     <option value="HYBRIDE_OVERMITIGATION_50">
                       🔀 Hybride Overmitigation &gt;= 50% (WR 36.4% · 825 trades)
@@ -1158,7 +1405,7 @@ export function BotBacktestWorkspace() {
                   />
                 </div>
               </div>
-              <div className="pt-1.5 border-t border-border/50 grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+              <div className="pt-1.5 border-t border-border/50 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
                 <div className="space-y-1">
                   <label className="text-[11px] font-medium text-txt2">
                     💰 Money Management Adaptatif (26 ans CAL+OOS)
@@ -1175,6 +1422,386 @@ export function BotBacktestWorkspace() {
                       🥈 Réduction après Pertes (1L ➔ ×0.8, 2L ➔ ×0.6, 3L+ ➔ ×0.5)
                     </option>
                     <option value="FIXE">Risque Fixe 100% (Standard)</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-txt2">
+                    🧶 Trailing Carpet (Reliquat Post-TP1)
+                  </label>
+                  <select
+                    value={bot1ModeCarpet}
+                    onChange={(e) => setBot1ModeCarpet(e.target.value as ModeCarpetBot1)}
+                    className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                  >
+                    <option value="TRAIL_FVG_D1_REPLI_H4_48H">
+                      🥇 Hybride FVG D1 + Repli Swing H4 &gt; 48h (+163.1R · BE 14.4%)
+                    </option>
+                    <option value="TRAIL_FVG_D1">
+                      🥈 FVG D1 Pur (Meilleur G/DD 5.55–6.37)
+                    </option>
+                    <option value="TRAIL_SWING_H4">
+                      🥉 Swing H4 Pur (Rapide 2.1j · +159.4R)
+                    </option>
+                    <option value="DESACTIVE">
+                      Désactivé (100% encaissé au TP1)
+                    </option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-txt2">
+                    Part en Carpet (%) · 15% à 30%
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={0}
+                      max={50}
+                      step={5}
+                      disabled={bot1ModeCarpet === 'DESACTIVE'}
+                      value={bot1PartCarpetPct}
+                      onChange={(e) =>
+                        setBot1PartCarpetPct(Math.max(0, Math.min(50, Number(e.target.value) || 0)))
+                      }
+                      className="w-20 bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent disabled:opacity-45"
+                    />
+                    {([15, 20, 30] as const).map((pct) => (
+                      <button
+                        key={pct}
+                        type="button"
+                        disabled={bot1ModeCarpet === 'DESACTIVE'}
+                        onClick={() => setBot1PartCarpetPct(pct)}
+                        className={cn(
+                          'px-2 py-1.5 rounded-md text-[11px] font-semibold border transition-all cursor-pointer disabled:opacity-45',
+                          bot1PartCarpetPct === pct && bot1ModeCarpet !== 'DESACTIVE'
+                            ? 'bg-amber-500/20 border-amber-400 text-amber-200'
+                            : 'bg-bg border-border text-txt3 hover:text-txt'
+                        )}
+                      >
+                        {pct}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="space-y-1 md:col-span-2 lg:col-span-3">
+                  <label className="text-[11px] font-medium text-txt2">
+                    🚀 Propulseur Tome 4 (Réinvestissement des Profits Carpet)
+                  </label>
+                  <select
+                    value={bot1ModePropulseur}
+                    disabled={bot1ModeCarpet === 'DESACTIVE'}
+                    onChange={(e) => setBot1ModePropulseur(e.target.value as ModePropulseurTome4)}
+                    className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent disabled:opacity-45"
+                  >
+                    <option value="SOUPAPE_G_3R_BOOST50">
+                      🛡️ Variante G — Soupape 3R + Boost max +0.5% (CAGR +0.38% · OOS 7.36% · DD inchangé)
+                    </option>
+                    <option value="PROPULSEUR_C_BOOST50">
+                      🚀 Variante C — Propulseur Pur +0.5% (CAGR 6.94% · OOS 8.24% · optimal à 15% Carpet)
+                    </option>
+                    <option value="DESACTIVE">
+                      Désactivé (Aucune modulation par les gains Carpet)
+                    </option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ─── Panneau dédié BOT 3 v1.1 — Bassin Overmitigation Cumulée & Ligne de Départ (3B H4/H1) ─── */}
+        {moteurBotActif === 'BOT3_LIGNE_DEPART' && (
+          <div className="bg-cyan-950/15 border border-cyan-500/30 rounded-xl p-3.5 space-y-3.5">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-cyan-500/20">
+              <div>
+                <span className="text-xs font-bold text-cyan-300">
+                  🚌 Bot 3 ({bot3VersionMoteur} · LD {bot3TimeframeLD}) — Bassin Overmitigation Cumulée &amp; TP Pivot Intact
+                </span>
+                <p className="text-[11px] text-txt3 mt-0.5">
+                  Calibré sur tes 251 trades Supabase : trace toute la vraie jambe overmitigée (~4.5 ATR sans effacer les sous-vagues), ancre le TP sur le Pivot Intact (avant gros FVG) et supporte la Ligne de Départ 3B en H4 ou H1.
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5 mt-2">
+                  <span className="text-[10px] font-semibold uppercase tracking-wide text-txt3 mr-1">
+                    Versions :
+                  </span>
+                  {(
+                    [
+                      'v1.0-cadence',
+                      'v1.0-sniper',
+                      'v1.1-cadence-om',
+                      'v1.1-carpet-om',
+                      'v1.1-sniper-om',
+                      'v1.1-fractal-h1',
+                      'v1.1-plein-bassin',
+                    ] as const
+                  ).map((ver) => (
+                    <button
+                      key={ver}
+                      type="button"
+                      onClick={() => appliquerPresetVersionBot3(ver)}
+                      className={cn(
+                        'px-2 py-0.5 rounded-md text-[11px] font-semibold border transition-all cursor-pointer',
+                        bot3VersionPreset === ver
+                          ? 'bg-cyan-500/20 border-cyan-400 text-cyan-100'
+                          : 'bg-surface border-border text-txt3 hover:text-txt'
+                      )}
+                    >
+                      {PRESETS_VERSIONS_BOT3[ver].nomCourt}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => ouvrirBotVisuelSurReplay('BOT3_LIGNE_DEPART')}
+                disabled={!donneesCompletes || donneesCompletes.length < 30}
+                className="px-3 py-1.5 rounded-lg text-xs font-bold bg-cyan-600 hover:bg-cyan-500 text-white disabled:opacity-50 transition-all cursor-pointer flex items-center gap-1.5 self-start sm:self-auto shrink-0"
+              >
+                <span>👁️</span>
+                <span>Backtester Bot 3 Visuellement (Replay)</span>
+              </button>
+            </div>
+
+            {/* 🎚️ Sélecteur de Profil en 1 clic */}
+            <div className="bg-surface/70 border border-border/70 rounded-lg p-3 space-y-2.5">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-cyan-300 block">
+                🎚️ Sélecteur de Profil (Cadence / Sniper H4 / Ligne de Départ Fractale H1)
+              </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                <button
+                  type="button"
+                  onClick={() => appliquerProfilBot3('CADENCE_RETEST_LIMITE')}
+                  className={cn(
+                    'p-2.5 rounded-lg border text-left transition-all cursor-pointer space-y-0.5',
+                    bot3Profil === 'CADENCE_RETEST_LIMITE'
+                      ? 'bg-cyan-500/20 border-cyan-400 text-cyan-100'
+                      : 'bg-bg border-border text-txt2 hover:bg-surface2'
+                  )}
+                >
+                  <div className="text-xs font-bold">⚡ Cadence / Retest Limite</div>
+                  <div className="text-[10px] opacity-85">
+                    Haut volume (~2 285 tr · PF OOS 1.12) · Retest du bord des 3B H4
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => appliquerProfilBot3('CADENCE_PURGE_ELARGIE')}
+                  className={cn(
+                    'p-2.5 rounded-lg border text-left transition-all cursor-pointer space-y-0.5',
+                    bot3Profil === 'CADENCE_PURGE_ELARGIE'
+                      ? 'bg-cyan-500/20 border-cyan-400 text-cyan-100'
+                      : 'bg-bg border-border text-txt2 hover:bg-surface2'
+                  )}
+                >
+                  <div className="text-xs font-bold">⚖️ Cadence Purge + BOS</div>
+                  <div className="text-[10px] opacity-85">
+                    Équilibré · Purge opposée + léger BOS + Overlap &gt;= 30%
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => appliquerProfilBot3('SNIPER_CHIRURGICAL')}
+                  className={cn(
+                    'p-2.5 rounded-lg border text-left transition-all cursor-pointer space-y-0.5',
+                    bot3Profil === 'SNIPER_CHIRURGICAL'
+                      ? 'bg-cyan-500/20 border-cyan-400 text-cyan-100'
+                      : 'bg-bg border-border text-txt2 hover:bg-surface2'
+                  )}
+                >
+                  <div className="text-xs font-bold">🎯 Sniper Chirurgical</div>
+                  <div className="text-[10px] opacity-85">
+                    Qualité Max (WR OOS 40.6% · PF OOS 1.31 · Couloir ~4.8 ATR)
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => appliquerProfilBot3('FRACTAL_H1_BASSIN_OM')}
+                  className={cn(
+                    'p-2.5 rounded-lg border text-left transition-all cursor-pointer space-y-0.5',
+                    bot3Profil === 'FRACTAL_H1_BASSIN_OM'
+                      ? 'bg-cyan-500/20 border-cyan-400 text-cyan-100'
+                      : 'bg-bg border-border text-txt2 hover:bg-surface2'
+                  )}
+                >
+                  <div className="text-xs font-bold">🔬 Ligne Départ Fractale H1/H4</div>
+                  <div className="text-[10px] opacity-85">
+                    Boîte 3 bougies H1 après Purge+BOS H4 (60% de tes setups manuels)
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            {/* ⚙️ Réglages v1.1 : Bassin d'Overmitigation Cumulée, Placement du TP & Unité de Temps Ligne de Départ */}
+            <div className="bg-surface/70 border border-border/70 rounded-lg p-3 space-y-3 text-xs">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pb-2.5 border-b border-border/50">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-cyan-300">
+                    🚌 Unité de Temps Ligne de Départ (3 Bougies)
+                  </label>
+                  <select
+                    value={bot3TimeframeLD}
+                    onChange={(e) => setBot3TimeframeLD(e.target.value as TimeframeLigneDepartBot3)}
+                    className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                  >
+                    <option value="H4">📐 H4 (3 Bougies H4 = 12h · Standard robuste)</option>
+                    <option value="HYBRIDE_H4_OU_H1">🔀 Hybride H4 ou H1 (LD3 H4 sinon LD3 H1)</option>
+                    <option value="H1">🔬 H1 uniquement (3 Bougies H1 après Purge+BOS H4)</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-cyan-300">
+                    🎯 Placement du TP (Bassin Overmitigé v1.1)
+                  </label>
+                  <select
+                    value={bot3ModeTP}
+                    onChange={(e) => {
+                      const val = e.target.value as ModePlacementTPBot3;
+                      setBot3ModeTP(val);
+                      if (val !== 'RR_FIXE_V10') setBot3VersionMoteur('v1.1');
+                    }}
+                    className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                  >
+                    <option value="PIVOT_EQUILIBRE_BASSIN_OM">
+                      🎯 Pivot Intact Équilibré OM + Sécurité FVG (WR 41.9% sur tes trades)
+                    </option>
+                    <option value="CARPET_75_TP1_25_SOMMET_OM">
+                      🪄 Carpet 75% TP1 + 25% Sommet Bassin OM (~4.9 ATR · WR OOS 38.4%)
+                    </option>
+                    <option value="DERNIER_PIVOT_PLEIN_BASSIN_OM">
+                      🧭 Dernier Pivot Plein Bassin OM (~4.4 ATR · Ratio 1.006 vs ton œil)
+                    </option>
+                    <option value="RR_FIXE_V10">⏪ R:R Mécanique Fixe (Mode v1.0)</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-cyan-300">
+                    🧭 Horizon Bassin Overmitigation (bougies H4)
+                  </label>
+                  <input
+                    type="number"
+                    min={40}
+                    max={150}
+                    step={5}
+                    value={bot3FenetreBassinH4}
+                    onChange={(e) => setBot3FenetreBassinH4(Math.max(40, Number(e.target.value) || 75))}
+                    className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-txt2">Mode d'Entrée Ligne de Départ</label>
+                  <select
+                    value={bot3ModeExec}
+                    onChange={(e) => {
+                      setBot3ModeExec(e.target.value as ModeExecutionBot3);
+                      setBot3Profil('PERSONNALISE');
+                    }}
+                    className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                  >
+                    <option value="RETEST_LIMITE_BORD">🎯 Retest Limite du Bord 3B (SL court)</option>
+                    <option value="CASSURE_FRACTALE_H1">⚡ Cassure Fractale Clôture H1 directe</option>
+                    <option value="FRACTIONNE_50_CASSURE_50_LIMITE">🔀 Fractionné 50% Cassure + 50% Limite</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-txt2">Overlap Mutuel 3 Bougies (%)</label>
+                  <input
+                    type="number"
+                    min={20}
+                    max={65}
+                    step={5}
+                    value={bot3OverlapPct}
+                    onChange={(e) => {
+                      setBot3OverlapPct(Number(e.target.value) || 30);
+                      setBot3Profil('PERSONNALISE');
+                    }}
+                    className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-txt2">🛣️ Autoroute UOP devant (× ATR H4)</label>
+                  <input
+                    type="number"
+                    min={0.5}
+                    max={2.5}
+                    step={0.1}
+                    value={bot3MinUopDevant}
+                    onChange={(e) => {
+                      setBot3MinUopDevant(Number(e.target.value) || 1.0);
+                      setBot3Profil('PERSONNALISE');
+                    }}
+                    className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label className="text-[11px] font-medium text-txt2">Objectif R:R Cible</label>
+                  <input
+                    type="number"
+                    min={1.2}
+                    max={4.0}
+                    step={0.1}
+                    value={bot3RRCible}
+                    onChange={(e) => setBot3RRCible(Number(e.target.value) || 2.2)}
+                    className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                  />
+                </div>
+              </div>
+
+              <div className="pt-2 border-t border-border/50 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 items-center">
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bot3ExigerPurgeBos}
+                    onChange={(e) => {
+                      setBot3ExigerPurgeBos(e.target.checked);
+                      setBot3Profil('PERSONNALISE');
+                    }}
+                    className="accent-cyan-500"
+                  />
+                  <span>🧹 Exiger Purge Opposée + Léger BOS</span>
+                </label>
+
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bot3Carpet15}
+                    onChange={(e) => setBot3Carpet15(e.target.checked)}
+                    className="accent-cyan-500"
+                  />
+                  <span>🪄 Carpet 15% (Runner 4R à BE)</span>
+                </label>
+
+                <label className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={bot3TurboMacro}
+                    onChange={(e) => setBot3TurboMacro(e.target.checked)}
+                    className="accent-cyan-500"
+                  />
+                  <span>🌐 Option Turbo Macro (US2Y/VIX)</span>
+                </label>
+
+                <div className="space-y-1">
+                  <select
+                    value={bot3ModeMM}
+                    onChange={(e) => setBot3ModeMM(e.target.value as ModeMoneyManagementBot3)}
+                    className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent"
+                  >
+                    <option value="DRAWDOWN_SCALING">💰 MM : Drawdown Scaling (-33% DD)</option>
+                    <option value="REDUCTION_APRES_PERTES">💰 MM : Réduction après Pertes</option>
+                    <option value="FIXE">💰 MM : Risque Fixe 100%</option>
                   </select>
                 </div>
               </div>
@@ -1810,7 +2437,9 @@ export function BotBacktestWorkspace() {
                     ? 'bg-surface2 text-txt3 cursor-not-allowed border border-border'
                     : moteurBotActif === 'BOT1_MACRO'
                       ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-400 shadow-emerald-500/20 hover:shadow-md'
-                      : 'bg-blue-600 hover:bg-blue-500 text-white border-blue-400 shadow-blue-500/20 hover:shadow-md'
+                      : moteurBotActif === 'BOT3_LIGNE_DEPART'
+                        ? 'bg-cyan-600 hover:bg-cyan-500 text-white border-cyan-400 shadow-cyan-500/20 hover:shadow-md'
+                        : 'bg-blue-600 hover:bg-blue-500 text-white border-blue-400 shadow-blue-500/20 hover:shadow-md'
                 )}
               >
                 <span className="text-base">👁️</span>
