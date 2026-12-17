@@ -112,6 +112,7 @@ export interface ParametresBot1MacroFractal {
   fenetreMicroWHeures?: number;       // Fenêtre H1 du Secondary Test Wyckoff (défaut : 16h, plateau 10..24h)
   toleranceMicroWAtr?: number;        // Tolérance Higher-Low / Lower-High en multiple d'ATR H1 (défaut : 1.2)
   seuilHybrideOvermitigationPct?: number; // Seuil % sur-chevauchement déclenchant l'exigence de maturité (défaut : 50)
+  exclureRolloverUtc?: boolean;       // Évite les entrées 21h–23h UTC (rollover · réduit MaxDD de ~2.2 pts)
 
   // ⚔️ SECTION 3 — Gestion Pendant la Guerre (Objectifs, Durées & Frais)
   rrCibleD1?: number;                 // Objectif Grand TP D1 en multiple de SL D1 (défaut : 2.0)
@@ -1801,6 +1802,7 @@ export function calculerBot1MacroFractal(
     30,
     Math.min(80, Math.round(Number(parametres.seuilHybrideOvermitigationPct ?? 50)))
   );
+  const exclureRolloverUtc = Boolean(parametres.exclureRolloverUtc ?? false);
 
   // Section 3 : Pendant la Guerre
   const rrCibleD1 = Math.max(0.5, Number(parametres.rrCibleD1 ?? 2.0));
@@ -1968,6 +1970,10 @@ export function calculerBot1MacroFractal(
 
     // 🛣️ Filtre Autoroute FVG + Score Overmitigation (strictement causal jusqu'à l'entrée)
     const tEntreeSec = convertirTempsEnSecondes(entree.serieExec[entree.idxEntree].time);
+    if (exclureRolloverUtc) {
+      const heureUtc = new Date(tEntreeSec * 1000).getUTCHours();
+      if (heureUtc >= 21) continue; // Garde-fou Phase 1 : évite les fills rollover 21h–23h UTC
+    }
     const idxBrutH4 = trouverIndexParTemps(serieH4, tEntreeSec);
     const idxH4Ref = Math.max(
       0,

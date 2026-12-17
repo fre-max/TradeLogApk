@@ -48,6 +48,7 @@ export const PRESETS_VERSIONS_BOT1: Record<
       modeMoneyManagement: 'FIXE',
       modeCarpet: 'DESACTIVE',
       modePropulseurTome4: 'DESACTIVE',
+      exclureRolloverUtc: false,
     },
   },
   'v2.3': {
@@ -62,6 +63,7 @@ export const PRESETS_VERSIONS_BOT1: Record<
       modeMoneyManagement: 'FIXE',
       modeCarpet: 'DESACTIVE',
       modePropulseurTome4: 'DESACTIVE',
+      exclureRolloverUtc: false,
     },
   },
   'v2.4': {
@@ -76,6 +78,7 @@ export const PRESETS_VERSIONS_BOT1: Record<
       modeMoneyManagement: 'DRAWDOWN_SCALING',
       modeCarpet: 'DESACTIVE',
       modePropulseurTome4: 'DESACTIVE',
+      exclureRolloverUtc: false,
     },
   },
   'v2.5': {
@@ -90,6 +93,7 @@ export const PRESETS_VERSIONS_BOT1: Record<
       modeMoneyManagement: 'DRAWDOWN_SCALING',
       modeCarpet: 'DESACTIVE',
       modePropulseurTome4: 'DESACTIVE',
+      exclureRolloverUtc: false,
     },
   },
   'v2.5-cadence': {
@@ -104,11 +108,12 @@ export const PRESETS_VERSIONS_BOT1: Record<
       modeMoneyManagement: 'DRAWDOWN_SCALING',
       modeCarpet: 'DESACTIVE',
       modePropulseurTome4: 'DESACTIVE',
+      exclureRolloverUtc: false,
     },
   },
   'v2.6-carpet': {
     nomCourt: '🧶 v2.6 + Carpet FVG D1',
-    description: 'v2.5 + Runner Carpet (FVG D1 + Repli Swing H4 > 48h) + Propulseur Tome 4',
+    description: 'v2.5 + Runner Carpet (FVG D1 + Repli Swing H4 > 48h) + Propulseur Tome 4 + Hors Rollover',
     parametres: {
       filtreStructureBosD1: 'EXCLURE_ALIGNE_BOS2_PLUS',
       modeEntreeGroupe1: 'MICRO_RETEST_25_TP25R',
@@ -119,6 +124,7 @@ export const PRESETS_VERSIONS_BOT1: Record<
       modeCarpet: 'TRAIL_FVG_D1_REPLI_H4_48H',
       partCarpetPourcent: 15,
       modePropulseurTome4: 'SOUPAPE_G_3R_BOOST50',
+      exclureRolloverUtc: true,
     },
   },
 };

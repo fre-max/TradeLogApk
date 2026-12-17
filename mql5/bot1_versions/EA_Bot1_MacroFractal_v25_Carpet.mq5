@@ -94,7 +94,8 @@ input int                      InpLookbackFvgH4         = 100;                  
 input ENUM_FILTRE_MATURITE_LTF InpFiltreMaturiteLtf     = MATURITE_MICROW_OU_LD3B_H1;  // Filtre Maturité LTF sous BOS H4
 input int                      InpFenetreMicroWHeures   = 16;                          // Fenêtre Micro-W (heures H1 · 10..24)
 input double                   InpToleranceMicroWAtr    = 1.2;                         // Tolérance Higher-Low Micro-W (x ATR H1)
-input int                      InpSeuilHybrideOmPct     = 50;                          // Seuil Overmitigation Mode Hybride (%)
+input int                        InpSeuilHybrideOmPct      = 50;                          // Seuil Overmitigation Mode Hybride (%)
+input bool                       InpExclureRollover21_23   = true;                        // 🛡️ Exclure entrées 21h-23h UTC (Rollover)
 
 //--- ⚔️ SECTION 3 : Gestion Pendant la Guerre & Money Management
 input group "=== 3. GESTION POSITION & MONEY MANAGEMENT ==="
@@ -1875,6 +1876,12 @@ void EvaluerNouvelleBougieH4()
      }
 
    // 4️⃣ Exécution de l'ordre sur MT5 (Double ticket _MAIN + _CARP si Carpet actif)
+   if(InpExclureRollover21_23)
+     {
+      MqlDateTime dtUtc;
+      TimeToStruct(TimeGMT(), dtUtc);
+      if(dtUtc.hour >= 21) return; // Garde-fou Phase 1 : évite les fills nocturnes 21h-23h UTC (rollover)
+     }
    int dig = (int)SymbolInfoInteger(_Symbol, SYMBOL_DIGITS);
    double slNorm = NormalizeDouble(slH4, dig);
    double tpNorm = NormalizeDouble(tpRef, dig);

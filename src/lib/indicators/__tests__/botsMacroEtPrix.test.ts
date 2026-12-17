@@ -689,10 +689,24 @@ describe('Bot 1 (Macro-Fractal) & Bot 2 (Portefeuille Prix)', () => {
       modeEntreeGroupe1: 'MICRO_RETEST_25_TP25R',
     });
 
+    const resNoRollover = calculerBot1MacroFractal(bougiesH4, {
+      paireSymbole: 'EURUSD',
+      modeCarpet: 'TRAIL_FVG_D1_REPLI_H4_48H',
+      partCarpetPourcent: 15,
+      exclureRolloverUtc: true,
+      filtreStructureBosD1: 'DESACTIVE',
+      filtreAutorouteFvg: 'DESACTIVE',
+      filtreMaturiteLtf: 'DESACTIVE',
+      modeEntreeGroupe1: 'MICRO_RETEST_25_TP25R',
+    });
+
     // Même nombre exact d'entrées car le Carpet n'altère jamais les filtres ni le blocage des nouveaux setups
     expect(resFvgD1.trades.length).toBe(resOff.trades.length);
     expect(resHybride48.trades.length).toBe(resOff.trades.length);
     expect(resSwingH4.trades.length).toBe(resOff.trades.length);
+    for (const t of resNoRollover.trades) {
+      expect(new Date(Number(t.dateEntree) * 1000).getUTCHours()).toBeLessThan(21);
+    }
 
     // Si des gagnants TP1 existent dans cette série, les métadonnées Carpet sont renseignées et les runners BE ne perdent pas plus que 0R + frais
     const runners = resHybride48.trades.filter((t) => t.origineSortieCarpet !== undefined);

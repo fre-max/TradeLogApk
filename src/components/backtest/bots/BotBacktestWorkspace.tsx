@@ -160,6 +160,7 @@ export function BotBacktestWorkspace() {
   const [bot1ModeCarpet, setBot1ModeCarpet] = useState<ModeCarpetBot1>('TRAIL_FVG_D1_REPLI_H4_48H');
   const [bot1PartCarpetPct, setBot1PartCarpetPct] = useState<number>(15);
   const [bot1ModePropulseur, setBot1ModePropulseur] = useState<ModePropulseurTome4>('SOUPAPE_G_3R_BOOST50');
+  const [bot1ExclureRollover, setBot1ExclureRollover] = useState<boolean>(true);
   const [bot1VersionPreset, setBot1VersionPreset] = useState<VersionHistoriqueBot1>('v2.6-carpet');
 
   // Applique en 1 clic les réglages exacts d'une version historique validée de Bot 1
@@ -174,6 +175,7 @@ export function BotBacktestWorkspace() {
       setBot1ModeMM('FIXE');
       setBot1ModeCarpet('DESACTIVE');
       setBot1ModePropulseur('DESACTIVE');
+      setBot1ExclureRollover(false);
       addToast('⏪ Bot 1 v2.2 Baseline chargé (BOS D1 seul, Risque fixe).', 'info');
     } else if (version === 'v2.3') {
       setBot1ModeGroupe1('MICRO_RETEST_25_TP25R');
@@ -182,6 +184,7 @@ export function BotBacktestWorkspace() {
       setBot1ModeMM('FIXE');
       setBot1ModeCarpet('DESACTIVE');
       setBot1ModePropulseur('DESACTIVE');
+      setBot1ExclureRollover(false);
       addToast('🛣️ Bot 1 v2.3 chargé (+ Autoroute <= 1 FVG, Risque fixe).', 'info');
     } else if (version === 'v2.4') {
       setBot1ModeGroupe1('MICRO_RETEST_25_TP25R');
@@ -190,6 +193,7 @@ export function BotBacktestWorkspace() {
       setBot1ModeMM('DRAWDOWN_SCALING');
       setBot1ModeCarpet('DESACTIVE');
       setBot1ModePropulseur('DESACTIVE');
+      setBot1ExclureRollover(false);
       addToast('🏆 Bot 1 v2.4 chargé (+ Wyckoff Micro-W H1 + Drawdown Scaling).', 'info');
     } else if (version === 'v2.5-cadence') {
       setBot1ModeGroupe1('LIGNE_DEPART_3B_RETEST_LIMITE');
@@ -198,6 +202,7 @@ export function BotBacktestWorkspace() {
       setBot1ModeMM('DRAWDOWN_SCALING');
       setBot1ModeCarpet('DESACTIVE');
       setBot1ModePropulseur('DESACTIVE');
+      setBot1ExclureRollover(false);
       addToast('⚡ Bot 1 v2.5 Cadence chargé (Ligne de Départ 3B H4 + Retest Limite · Haut Volume).', 'success');
     } else if (version === 'v2.6-carpet') {
       setBot1ModeGroupe1('MICRO_RETEST_25_TP25R');
@@ -207,7 +212,8 @@ export function BotBacktestWorkspace() {
       setBot1ModeCarpet('TRAIL_FVG_D1_REPLI_H4_48H');
       setBot1PartCarpetPct(15);
       setBot1ModePropulseur('SOUPAPE_G_3R_BOOST50');
-      addToast('🧶 Bot 1 v2.6 Carpet + Propulseur Tome 4 chargé.', 'success');
+      setBot1ExclureRollover(true);
+      addToast('🧶 Bot 1 v2.6 Carpet + Propulseur Tome 4 + Hors Rollover chargé.', 'success');
     } else {
       setBot1ModeGroupe1('MICRO_RETEST_25_TP25R');
       setBot1FiltreAutorouteFvg('MAX_1_FVG');
@@ -215,6 +221,7 @@ export function BotBacktestWorkspace() {
       setBot1ModeMM('DRAWDOWN_SCALING');
       setBot1ModeCarpet('DESACTIVE');
       setBot1ModePropulseur('DESACTIVE');
+      setBot1ExclureRollover(false);
       addToast('🚀 Bot 1 v2.5 chargé (+ Micro-W H1 OU Ligne de Départ 3B · PF 1.42 CAL=OOS · +151.7R).', 'success');
     }
   };
@@ -505,6 +512,7 @@ export function BotBacktestWorkspace() {
             modeCarpet: bot1ModeCarpet,
             partCarpetPourcent: bot1PartCarpetPct,
             modePropulseurTome4: bot1ModePropulseur,
+            exclureRolloverUtc: bot1ExclureRollover,
           },
         });
       } else if (moteurBotActif === 'BOT3_LIGNE_DEPART') {
@@ -630,6 +638,7 @@ export function BotBacktestWorkspace() {
                 dureeMaxTradeVixJours: bot1DureeMaxG2,
                 modeCarpet: bot1ModeCarpet,
                 partCarpetPourcent: bot1PartCarpetPct,
+                exclureRolloverUtc: bot1ExclureRollover,
                 spreadFraisPips: spreadPips,
                 commissionPips,
               }
@@ -1485,26 +1494,40 @@ export function BotBacktestWorkspace() {
                   </div>
                 </div>
 
-                <div className="space-y-1 md:col-span-2 lg:col-span-3">
-                  <label className="text-[11px] font-medium text-txt2">
-                    🚀 Propulseur Tome 4 (Réinvestissement des Profits Carpet)
+                <div className="space-y-1 md:col-span-2 lg:col-span-3 flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+                  <div className="flex-1 space-y-1">
+                    <label className="text-[11px] font-medium text-txt2">
+                      🚀 Propulseur Tome 4 (Réinvestissement des Profits Carpet)
+                    </label>
+                    <select
+                      value={bot1ModePropulseur}
+                      disabled={bot1ModeCarpet === 'DESACTIVE'}
+                      onChange={(e) => setBot1ModePropulseur(e.target.value as ModePropulseurTome4)}
+                      className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent disabled:opacity-45"
+                    >
+                      <option value="SOUPAPE_G_3R_BOOST50">
+                        🛡️ Variante G — Soupape 3R + Boost max +0.5% (CAGR +0.38% · OOS 7.36% · DD inchangé)
+                      </option>
+                      <option value="PROPULSEUR_C_BOOST50">
+                        🚀 Variante C — Propulseur Pur +0.5% (CAGR 6.94% · OOS 8.24% · optimal à 15% Carpet)
+                      </option>
+                      <option value="DESACTIVE">
+                        Désactivé (Aucune modulation par les gains Carpet)
+                      </option>
+                    </select>
+                  </div>
+
+                  <label className="flex items-center gap-2 px-2.5 py-1.5 rounded-lg bg-bg border border-border cursor-pointer shrink-0">
+                    <input
+                      type="checkbox"
+                      checked={bot1ExclureRollover}
+                      onChange={(e) => setBot1ExclureRollover(e.target.checked)}
+                      className="accent-emerald-500"
+                    />
+                    <span className="text-[11px] font-medium text-txt2">
+                      🛡️ Exclure Rollover 21h–23h UTC (DD -2.2 pts)
+                    </span>
                   </label>
-                  <select
-                    value={bot1ModePropulseur}
-                    disabled={bot1ModeCarpet === 'DESACTIVE'}
-                    onChange={(e) => setBot1ModePropulseur(e.target.value as ModePropulseurTome4)}
-                    className="w-full bg-bg border border-border rounded-lg px-2.5 py-1.5 text-xs text-txt outline-none focus:border-accent disabled:opacity-45"
-                  >
-                    <option value="SOUPAPE_G_3R_BOOST50">
-                      🛡️ Variante G — Soupape 3R + Boost max +0.5% (CAGR +0.38% · OOS 7.36% · DD inchangé)
-                    </option>
-                    <option value="PROPULSEUR_C_BOOST50">
-                      🚀 Variante C — Propulseur Pur +0.5% (CAGR 6.94% · OOS 8.24% · optimal à 15% Carpet)
-                    </option>
-                    <option value="DESACTIVE">
-                      Désactivé (Aucune modulation par les gains Carpet)
-                    </option>
-                  </select>
                 </div>
               </div>
             </div>

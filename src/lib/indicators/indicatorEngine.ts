@@ -6660,6 +6660,7 @@ return {
       fenetreMicroWHeures: 16,
       toleranceMicroWAtr: 1.2,
       seuilHybrideOvermitigationPct: 50,
+      exclureRolloverUtc: true,
       rrCibleD1: 2.0,
       dureeMaxTradeJours: 20,
       dureeMaxTradeVixJours: 10,
@@ -6857,6 +6858,14 @@ return {
         min: 0.8,
         max: 3.0,
         step: 0.1,
+        groupe: '2️⃣ Raffinage Entrée & R:R',
+      },
+      {
+        cle: 'exclureRolloverUtc',
+        label: '🛡️ Exclure Rollover 21h–23h UTC',
+        description: 'Évite le créneau nocturne 21h–23h UTC (seul créneau négatif sur 26 ans ; réduit MaxDD de 16.4% à 14.2%).',
+        type: 'boolean',
+        valeurParDefaut: true,
         groupe: '2️⃣ Raffinage Entrée & R:R',
       },
       // ⚔️ SECTION 3 — Gestion Pendant la Guerre
