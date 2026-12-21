@@ -38,15 +38,21 @@ import { useLaboratoireStore } from '@/store/laboratoireStore';
 import { useLocalDatabase } from '@/store/useLocalDatabase';
 import {
   CONFIG_ANNOTATIONS_MANUELLES,
+  LABELS_STATUT_TRI,
   extraireAnnotationsDuTrade,
+  extraireClassificationDuTrade,
   normaliserTempsAnnotationEnSecondes,
+  type ClassificationTradeBot,
   type OutilAnnotationId,
+  type QualiteSetupTri,
+  type StatutTriBot,
 } from '@/types/annotationTrade';
 import {
   exporterAnnotationsJson,
   sauvegarderAnnotationsSurTrade,
   synchroniserTradesBacktestPourAnnotation,
 } from '@/lib/annotationsTradeHelper';
+import { extraireContexteReplay } from '@/lib/replayHelper';
 import type { TradeWithSteps } from '@/types';
 
 // ─── Définition de tous les outils de la barre latérale ───────────────────────
@@ -317,11 +323,16 @@ export function BacktestWorkspace() {
   const [capturantIA, setCapturantIA] = useState(false);
   const [saisieLibreBougies, setSaisieLibreBougies] = useState('');
 
-  // ─── États pour le Mode Annotation Vérité Terrain ─────────────────────────
+  // ─── États pour l'Atelier de Tri & Annotation Vérité Terrain ──────────────
   const [modeAnnotation, setModeAnnotation] = useState(false);
-  const [filtreFileAnnotation, setFiltreFileAnnotation] = useState<'non_annotes' | 'wins' | 'tous'>('non_annotes');
+  const [filtreFileAnnotation, setFiltreFileAnnotation] = useState<
+    'a_trier' | 'retenu_autoroute' | 'cas_limite_piege' | 'exclu_hors_setup' | 'wins_a_trier' | 'tous'
+  >('a_trier');
   const [sauvegardeAnnotationEnCours, setSauvegardeAnnotationEnCours] = useState(false);
   const [synchroTradesEnCours, setSynchroTradesEnCours] = useState(false);
+  const [statutTriCourant, setStatutTriCourant] = useState<StatutTriBot>('a_trier');
+  const [qualiteSetupCourante, setQualiteSetupCourante] = useState<QualiteSetupTri | ''>('');
+  const [noteTriCourante, setNoteTriCourante] = useState('');
 
   // Charge le nombre d'échantillons déjà présents dans le dataset local
   useEffect(() => {
@@ -608,6 +619,7 @@ export function BacktestWorkspace() {
     annotationSelectionneeId,
     tradeEnCoursAnnotationId,
     setAnnotationsManuelles,
+    modifierNoteAnnotationManuelle,
     supprimerAnnotationManuelle,
     viderAnnotationsManuelles,
     setAnnotationSelectionneeId,
@@ -616,27 +628,59 @@ export function BacktestWorkspace() {
 
   const tradesBase = useLocalDatabase((s) => s.trades);
 
-  // Liste des trades ayant un contexte replay complet pour être révisés/annotés
+  // Liste complète des trades exploitables (Backtest + Journal manuel via extraireContexteReplay)
   const tradesBacktestables = useMemo(() => {
     return tradesBase
       .filter((t) => {
-        const ts = normaliserTempsAnnotationEnSecondes(t.backtest_context?.timestamp);
+        const ctx = extraireContexteReplay(t);
+        const ts = normaliserTempsAnnotationEnSecondes(ctx?.timestamp);
         return ts > 0;
       })
       .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
   }, [tradesBase]);
 
-  const nbTradesAnnotes = useMemo(
-    () => tradesBacktestables.filter((t) => extraireAnnotationsDuTrade(t).length > 0).length,
-    [tradesBacktestables]
-  );
+  // Compteurs temps réel pour le suivi du tri de la database
+  const statsTri = useMemo(() => {
+    let aTrier = 0;
+    let retenus = 0;
+    let casLimites = 0;
+    let exclus = 0;
+    let winsATrier = 0;
+    let traitesOuAnnotes = 0;
+
+    for (const t of tradesBacktestables) {
+      const cls = extraireClassificationDuTrade(t);
+      const nbAnnots = extraireAnnotationsDuTrade(t).length;
+      if (cls.statutTri === 'a_trier') {
+        aTrier++;
+        if (t.result === 'win') winsATrier++;
+      }
+      if (cls.statutTri === 'retenu_autoroute') retenus++;
+      if (cls.statutTri === 'cas_limite_piege') casLimites++;
+      if (cls.statutTri === 'exclu_hors_setup') exclus++;
+      if (cls.statutTri !== 'a_trier' || nbAnnots > 0) traitesOuAnnotes++;
+    }
+
+    return { aTrier, retenus, casLimites, exclus, winsATrier, traitesOuAnnotes };
+  }, [tradesBacktestables]);
 
   const fileTradesAnnotation = useMemo(() => {
-    if (filtreFileAnnotation === 'non_annotes') {
-      return tradesBacktestables.filter((t) => extraireAnnotationsDuTrade(t).length === 0);
+    if (filtreFileAnnotation === 'a_trier') {
+      return tradesBacktestables.filter((t) => extraireClassificationDuTrade(t).statutTri === 'a_trier');
     }
-    if (filtreFileAnnotation === 'wins') {
-      return tradesBacktestables.filter((t) => t.result === 'win');
+    if (filtreFileAnnotation === 'retenu_autoroute') {
+      return tradesBacktestables.filter((t) => extraireClassificationDuTrade(t).statutTri === 'retenu_autoroute');
+    }
+    if (filtreFileAnnotation === 'cas_limite_piege') {
+      return tradesBacktestables.filter((t) => extraireClassificationDuTrade(t).statutTri === 'cas_limite_piege');
+    }
+    if (filtreFileAnnotation === 'exclu_hors_setup') {
+      return tradesBacktestables.filter((t) => extraireClassificationDuTrade(t).statutTri === 'exclu_hors_setup');
+    }
+    if (filtreFileAnnotation === 'wins_a_trier') {
+      return tradesBacktestables.filter(
+        (t) => t.result === 'win' && extraireClassificationDuTrade(t).statutTri === 'a_trier'
+      );
     }
     return tradesBacktestables;
   }, [tradesBacktestables, filtreFileAnnotation]);
@@ -646,49 +690,45 @@ export function BacktestWorkspace() {
     [tradesBacktestables, tradeEnCoursAnnotationId]
   );
 
+  const annotationSelectionnee = useMemo(
+    () => annotationsManuelles.find((a) => a.id === annotationSelectionneeId) || null,
+    [annotationsManuelles, annotationSelectionneeId]
+  );
+
   const indexTradeFileActuel = useMemo(() => {
     if (!tradeEnCoursAnnotationId) return -1;
     return fileTradesAnnotation.findIndex((t) => t.id === tradeEnCoursAnnotationId);
   }, [fileTradesAnnotation, tradeEnCoursAnnotationId]);
 
-  // Charge un trade précis sur le graphique avec sa position et ses annotations existantes
+  // Synchronise les champs locaux de tri depuis un trade donné
+  const chargerChampsTriLocaux = (trade: TradeWithSteps | null | undefined) => {
+    const cls = extraireClassificationDuTrade(trade);
+    setStatutTriCourant(cls.statutTri);
+    setQualiteSetupCourante(cls.qualiteSetup || '');
+    setNoteTriCourante(cls.noteTri || '');
+  };
+
+  // Charge un trade précis (Journal ou Backtest) sur le graphique avec sa position, son tri et ses zones
   const chargerTradePourAnnotation = async (trade: TradeWithSteps) => {
-    const ctx = trade.backtest_context || {};
-    const pair = String(ctx.pair || trade.pair || 'EURUSD').toUpperCase();
-    const ts = normaliserTempsAnnotationEnSecondes(ctx.timestamp);
-    const tf = String(ctx.timeframe || '4h');
+    const ctxReplay = extraireContexteReplay(trade);
+    const pair = String(ctxReplay?.pair || trade.pair || 'EURUSD').toUpperCase();
+    const ts = normaliserTempsAnnotationEnSecondes(ctxReplay?.timestamp);
+    const tf = String(ctxReplay?.timeframe || 'H1');
     // Résout une année 4 chiffres fiable (ex: "2020-2024" -> année exacte du timestamp)
-    const anneeExacte = /^\d{4}$/.test(String(ctx.annee || ''))
-      ? String(ctx.annee)
+    const anneeExacte = /^\d{4}$/.test(String(ctxReplay?.annee || ''))
+      ? String(ctxReplay?.annee)
       : String(new Date(ts * 1000).getUTCFullYear());
 
     setTradeEnCoursAnnotationId(trade.id);
     setAnnotationsManuelles(extraireAnnotationsDuTrade(trade));
+    chargerChampsTriLocaux(trade);
     setTimeframeLocal(tf);
     setTimeframeSauvegarde(tf);
 
-    const aPrixExacts =
-      Number.isFinite(Number(ctx.prixEntree)) &&
-      Number.isFinite(Number(ctx.stopLoss)) &&
-      Number.isFinite(Number(ctx.takeProfit));
-
-    const positionReplay: ContexteRestaurationReplay['position'] | undefined = aPrixExacts
-      ? {
-          direction: trade.direction,
-          prixEntree: Number(ctx.prixEntree),
-          stopLoss: Number(ctx.stopLoss),
-          takeProfit: Number(ctx.takeProfit),
-          dureeEstimeeHeures: ctx.dureeEstimeeHeures,
-          dureeEstimeeBougies: ctx.dureeEstimeeBougies,
-          dureeEstimeeLargeur: ctx.dureeEstimeeLargeur,
-          tradeIdSupabase: trade.id,
-        }
-      : undefined;
-
-    await chargerDonneesCloud(pair, anneeExacte, ts, tf, positionReplay);
+    await chargerDonneesCloud(pair, anneeExacte, ts, tf, ctxReplay?.position);
   };
 
-  // Synchronise les trades depuis Supabase si la file locale est vide
+  // Synchronise TOUS les trades depuis Supabase (Journal + Backtest)
   const handleSynchroniserTradesAnnotation = async (silencieux = false) => {
     setSynchroTradesEnCours(true);
     try {
@@ -702,37 +742,62 @@ export function BacktestWorkspace() {
     }
   };
 
-  // Enregistre les marqueurs sur le trade actif et passe éventuellement au suivant
-  const handleEnregistrerAnnotationsTrade = async (passerAuSuivant: boolean) => {
+  // Enregistre les marqueurs + la classification de tri sur le trade actif (avec passage auto au suivant)
+  const handleEnregistrerAnnotationsTrade = async (
+    passerAuSuivant: boolean,
+    statutForce?: StatutTriBot
+  ) => {
     if (!tradeActifPourAnnotation) {
       addToast('Aucun trade existant sélectionné (tes marqueurs seront sauvés avec le prochain trade).', 'info');
       return;
     }
     setSauvegardeAnnotationEnCours(true);
     try {
-      const res = await sauvegarderAnnotationsSurTrade(tradeActifPourAnnotation, annotationsManuelles);
+      const statutFinal: StatutTriBot = statutForce ?? statutTriCourant;
+      const classification: ClassificationTradeBot = {
+        statutTri: statutFinal,
+        qualiteSetup: qualiteSetupCourante || undefined,
+        noteTri: noteTriCourante.trim() || undefined,
+        modifieLe: new Date().toISOString(),
+      };
+      setStatutTriCourant(statutFinal);
+
+      const res = await sauvegarderAnnotationsSurTrade(
+        tradeActifPourAnnotation,
+        annotationsManuelles,
+        classification
+      );
       addToast(
         res.horsLigne ? `💾 ${res.message}` : `✅ ${res.message}`,
         res.horsLigne ? 'info' : 'success'
       );
 
       if (passerAuSuivant) {
-        // Cherche le prochain trade disponible après l'actuel (ou le 1er si filtre "Non annotés")
+        // Quand un filtre cible un statut qui vient de changer, le trade actuel quitte la file
         const listeAvant = fileTradesAnnotation;
         const posActuelle = listeAvant.findIndex((t) => t.id === tradeActifPourAnnotation.id);
+        const filtreChange =
+          (filtreFileAnnotation === 'a_trier' || filtreFileAnnotation === 'wins_a_trier') &&
+          statutFinal !== 'a_trier';
+
         let prochain: TradeWithSteps | undefined;
-        if (filtreFileAnnotation === 'non_annotes') {
-          prochain = listeAvant.find((t) => t.id !== tradeActifPourAnnotation.id);
+        if (filtreChange) {
+          if (posActuelle >= 0 && posActuelle + 1 < listeAvant.length) {
+            prochain = listeAvant[posActuelle + 1];
+          } else {
+            prochain = listeAvant.find((t) => t.id !== tradeActifPourAnnotation.id);
+          }
         } else {
           prochain =
             posActuelle >= 0 && posActuelle + 1 < listeAvant.length
               ? listeAvant[posActuelle + 1]
-              : listeAvant[0];
+              : listeAvant.find((t) => t.id !== tradeActifPourAnnotation.id);
         }
+
         if (prochain) {
           await chargerTradePourAnnotation(prochain);
         } else {
-          addToast('🎉 Tous les trades de ce filtre sont déjà annotés !', 'success');
+          addToast('🎉 Tous les trades de ce filtre ont été traités !', 'success');
         }
       }
     } finally {
@@ -746,10 +811,13 @@ export function BacktestWorkspace() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `tradelog_annotations_${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `tradelog_tri_annotations_${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    addToast(`📥 Export JSON généré (${nbTradesAnnotes} trade(s) annoté(s))`, 'success');
+    addToast(
+      `📥 Export JSON généré (${statsTri.traitesOuAnnotes} trade(s) trié(s)/annoté(s))`,
+      'success'
+    );
   };
 
   // Le timeframe local est initialisé depuis le store persisté (timeframeSauvegarde)
@@ -804,14 +872,14 @@ export function BacktestWorkspace() {
     if (!contexteRestauration) return;
 
     const restaurer = async () => {
-      const { pair, annee, timeframe: tfRestaurer, timestamp, position, tradeInfo } = contexteRestauration;
+      const { pair, annee, timeframe: tfRestaurer, timestamp, position, tradeInfo, ouvrirModeAnnotation } = contexteRestauration;
       console.log(`🔄 [Replay Link] Demande de restauration vers ${pair} ${annee} ${tfRestaurer} à timestamp ${timestamp}`, position);
       
       // 1. Met à jour l'UT locale
       setTimeframeLocal(tfRestaurer);
       setTimeframeSauvegarde(tfRestaurer);
 
-      // 2. Transmet le trade actif au Laboratoire et recharge ses annotations existantes
+      // 2. Transmet le trade actif au Laboratoire et recharge ses annotations + son tri existants
       if (tradeInfo) {
         useLaboratoireStore.getState().definirTradeActif({
           id: tradeInfo.id,
@@ -823,8 +891,15 @@ export function BacktestWorkspace() {
         const tradeLocal = useLocalDatabase.getState().trades.find((t) => t.id === tradeInfo.id);
         setTradeEnCoursAnnotationId(tradeInfo.id);
         setAnnotationsManuelles(extraireAnnotationsDuTrade(tradeLocal));
+        chargerChampsTriLocaux(tradeLocal);
       } else {
         setTradeEnCoursAnnotationId(null);
+        chargerChampsTriLocaux(null);
+      }
+
+      // 2.bis Active automatiquement l'Atelier de Tri & Annotation si demandé depuis le Journal
+      if (ouvrirModeAnnotation) {
+        setModeAnnotation(true);
       }
 
       // 3. Charge les données avec ciblage précis de la bougie et restauration de la position active
@@ -833,7 +908,12 @@ export function BacktestWorkspace() {
       // 4. Consomme le contexte pour ne pas reboucler
       nettoyerRestaurationContexte();
       const noteLabel = tradeInfo?.noteQualite ? ` [${tradeInfo.noteQualite}]` : '';
-      addToast(`Replay positionné sur l'entrée du trade (${pair} en ${tfRestaurer})${noteLabel}`, 'info');
+      addToast(
+        ouvrirModeAnnotation
+          ? `🏷️ Atelier ouvert sur ${pair} (${tfRestaurer})${noteLabel}`
+          : `Replay positionné sur l'entrée du trade (${pair} en ${tfRestaurer})${noteLabel}`,
+        'info'
+      );
     };
 
     restaurer();
@@ -2346,7 +2426,7 @@ export function BacktestWorkspace() {
           onClick={async () => {
             const nouveauMode = !modeAnnotation;
             setModeAnnotation(nouveauMode);
-            if (nouveauMode && tradesBacktestables.length === 0) {
+            if (nouveauMode && tradesBase.length === 0) {
               await handleSynchroniserTradesAnnotation(true);
             }
           }}
@@ -2355,10 +2435,10 @@ export function BacktestWorkspace() {
               ? 'bg-amber-950/80 border-amber-500 text-amber-200 shadow-sm'
               : C.btnBase
           }`}
-          title="Annoter tes zones Overmitigation, Ligne de Départ, Purge/BOS et Aimant TP sur tes trades"
+          title="Ouvrir l'Atelier de Tri & d'Annotation (Avant-Départ, Autoroute Overmit., Ligne Départ, Sprint, Purge/BOS, Aimant TP)"
         >
           <span className={modeAnnotation ? 'text-amber-400 font-bold' : 'text-slate-400'}>
-            🏷️ Annotation
+            🏷️ Tri & Zones
           </span>
           {tradesBacktestables.length > 0 && (
             <span
@@ -2366,7 +2446,7 @@ export function BacktestWorkspace() {
                 modeAnnotation ? 'bg-amber-600 text-white' : 'bg-slate-700 text-slate-300'
               }`}
             >
-              {nbTradesAnnotes}/{tradesBacktestables.length}
+              {statsTri.traitesOuAnnotes}/{tradesBacktestables.length}
             </span>
           )}
         </button>
@@ -2712,17 +2792,17 @@ export function BacktestWorkspace() {
       )}
 
       {/* ═══════════════════════════════════════════════════════════════════════ */}
-      {/* BANDEAU ANNOTATION VÉRITÉ TERRAIN (QUAND LE MODE ANNOTATION EST ACTIF) */}
+      {/* BANDEAU ATELIER DE TRI & ANNOTATION VÉRITÉ TERRAIN */}
       {/* ═══════════════════════════════════════════════════════════════════════ */}
       {!estPleinEcran && modeAnnotation && (
         <div className="px-3 sm:px-4 py-2 bg-amber-950/30 border-b border-amber-500/30 flex-shrink-0 space-y-2 text-xs">
-          {/* Ligne 1 : Les 4 outils de marquage + puces des tracés posés */}
+          {/* Ligne 1 : Les 6 outils anatomiques + puces des tracés posés + note inline + Export JSON */}
           <div className="flex items-center justify-between gap-2 overflow-x-auto">
             <div className="flex items-center gap-1.5 shrink-0">
-              <span className="font-bold text-amber-300 whitespace-nowrap mr-1">
-                🏷️ Marquer :
+              <span className="font-bold text-amber-300 whitespace-nowrap mr-0.5">
+                🏷️ Zones :
               </span>
-              {(Object.values(CONFIG_ANNOTATIONS_MANUELLES)).map((cfg) => {
+              {Object.values(CONFIG_ANNOTATIONS_MANUELLES).map((cfg) => {
                 const actif = outilActif === cfg.outilId;
                 return (
                   <button
@@ -2730,7 +2810,7 @@ export function BacktestWorkspace() {
                     type="button"
                     onClick={() => setOutilActif(actif ? null : (cfg.outilId as OutilAnnotationId))}
                     title={cfg.description}
-                    className={`px-2.5 py-1 rounded-md font-semibold border transition-all flex items-center gap-1 whitespace-nowrap cursor-pointer ${
+                    className={`px-2 py-1 rounded-md font-semibold border transition-all flex items-center gap-1 whitespace-nowrap cursor-pointer ${
                       actif
                         ? 'bg-amber-500 text-slate-950 border-amber-300 shadow-sm'
                         : 'bg-[#1e222d] text-[#d1d4dc] border-[#2a2e39] hover:border-amber-500/60'
@@ -2743,7 +2823,7 @@ export function BacktestWorkspace() {
               })}
             </div>
 
-            {/* Puces des annotations posées + suppression rapide + Export JSON */}
+            {/* Puces des zones posées + note rapide + Export JSON */}
             <div className="flex items-center gap-1.5 shrink-0">
               {annotationsManuelles.map((a) => {
                 const cfg = CONFIG_ANNOTATIONS_MANUELLES[a.type];
@@ -2751,17 +2831,18 @@ export function BacktestWorkspace() {
                 return (
                   <span
                     key={a.id}
-                    onClick={() => setAnnotationSelectionneeId(a.id)}
+                    onClick={() => setAnnotationSelectionneeId(estSel ? null : a.id)}
                     className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-medium border cursor-pointer whitespace-nowrap ${
                       estSel
                         ? 'bg-white/15 border-white text-white'
                         : 'bg-[#131722] border-[#2a2e39] text-[#d1d4dc]'
                     }`}
-                    title={`Tracé en ${a.timeframe} — cliquer pour sélectionner`}
+                    title={`Tracé en ${a.timeframe}${a.note ? ` — ${a.note}` : ''} (cliquer pour éditer la note)`}
                   >
                     <span>{cfg.icone}</span>
                     <span>{cfg.labelCourt}</span>
                     <span className="text-[10px] text-slate-400 font-mono">[{a.timeframe}]</span>
+                    {a.note && <span className="text-[10px] text-amber-300 max-w-[90px] truncate">“{a.note}”</span>}
                     <button
                       type="button"
                       onClick={(e) => {
@@ -2777,6 +2858,18 @@ export function BacktestWorkspace() {
                 );
               })}
 
+              {/* Champ d'édition inline de la note sur le marqueur sélectionné */}
+              {annotationSelectionnee && (
+                <input
+                  type="text"
+                  value={annotationSelectionnee.note || ''}
+                  onChange={(e) => modifierNoteAnnotationManuelle(annotationSelectionnee.id, e.target.value)}
+                  placeholder="Note sur cette zone..."
+                  className="w-40 bg-[#131722] text-amber-100 placeholder-slate-500 border border-amber-400/60 rounded px-2 py-0.5 text-[11px] outline-none focus:border-amber-300"
+                  title="Note descriptive pour cette zone (ex: FVG H4 nettoyée, doji départ)"
+                />
+              )}
+
               {annotationsManuelles.length > 0 && (
                 <button
                   type="button"
@@ -2791,26 +2884,39 @@ export function BacktestWorkspace() {
               <button
                 type="button"
                 onClick={handleExporterAnnotationsJson}
-                disabled={nbTradesAnnotes === 0}
+                disabled={statsTri.traitesOuAnnotes === 0}
                 className="px-2.5 py-1 rounded bg-[#1e222d] hover:bg-[#2a2e39] text-emerald-300 border border-emerald-500/40 text-[11px] font-semibold disabled:opacity-40 whitespace-nowrap cursor-pointer"
-                title="Télécharger tous les trades annotés au format JSON pour analyse"
+                title="Télécharger tous les trades classifiés et/ou annotés au format JSON"
               >
-                📥 Export JSON ({nbTradesAnnotes})
+                📥 Export JSON ({statsTri.traitesOuAnnotes})
               </button>
             </div>
           </div>
 
-          {/* Ligne 2 : File de révision des trades existants dans Supabase */}
+          {/* Ligne 2 : Navigation & sélection directe dans 100 % de la Database */}
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-amber-500/20">
             <div className="flex items-center gap-1.5 flex-wrap">
               <select
                 value={filtreFileAnnotation}
-                onChange={(e) => setFiltreFileAnnotation(e.target.value as 'non_annotes' | 'wins' | 'tous')}
+                onChange={(e) =>
+                  setFiltreFileAnnotation(
+                    e.target.value as
+                      | 'a_trier'
+                      | 'retenu_autoroute'
+                      | 'cas_limite_piege'
+                      | 'exclu_hors_setup'
+                      | 'wins_a_trier'
+                      | 'tous'
+                  )
+                }
                 className="bg-[#1e222d] text-[#d1d4dc] border border-[#2a2e39] rounded px-2 py-1 text-[11px] outline-none"
-                title="Filtrer la file de trades à annoter"
+                title="Filtrer la file de tri"
               >
-                <option value="non_annotes">Non annotés ({tradesBacktestables.length - nbTradesAnnotes})</option>
-                <option value="wins">WIN uniquement ({tradesBacktestables.filter((t) => t.result === 'win').length})</option>
+                <option value="a_trier">⏳ À trier ({statsTri.aTrier})</option>
+                <option value="retenu_autoroute">✅ Retenus Autoroute ({statsTri.retenus})</option>
+                <option value="cas_limite_piege">⚠️ Cas limites / Pièges ({statsTri.casLimites})</option>
+                <option value="exclu_hors_setup">🚫 Exclus ({statsTri.exclus})</option>
+                <option value="wins_a_trier">🏆 WIN à trier ({statsTri.winsATrier})</option>
                 <option value="tous">Tous les trades ({tradesBacktestables.length})</option>
               </select>
 
@@ -2819,9 +2925,9 @@ export function BacktestWorkspace() {
                 onClick={() => handleSynchroniserTradesAnnotation(false)}
                 disabled={synchroTradesEnCours}
                 className="px-2 py-1 rounded bg-[#1e222d] hover:bg-[#2a2e39] text-slate-300 border border-[#2a2e39] text-[11px] cursor-pointer disabled:opacity-50"
-                title="Charger / actualiser les trades depuis Supabase"
+                title="Charger / actualiser 100% des trades (Journal + Backtest) depuis Supabase"
               >
-                {synchroTradesEnCours ? '⏳' : '🔄'} Sync
+                {synchroTradesEnCours ? '⏳' : '🔄'} Sync DB
               </button>
 
               <button
@@ -2835,6 +2941,39 @@ export function BacktestWorkspace() {
               >
                 ◀ Préc.
               </button>
+
+              {/* Sélecteur direct permettant de sauter vers n'importe quel trade de la base */}
+              <select
+                value={tradeActifPourAnnotation?.id || ''}
+                onChange={(e) => {
+                  const idCible = e.target.value;
+                  const trouve = fileTradesAnnotation.find((t) => t.id === idCible);
+                  if (trouve) chargerTradePourAnnotation(trouve);
+                }}
+                disabled={fileTradesAnnotation.length === 0}
+                className="bg-[#131722] text-[#d1d4dc] border border-[#2a2e39] rounded px-2 py-1 text-[11px] outline-none max-w-[300px]"
+                title="Sauter directement vers un trade précis de la base"
+              >
+                <option value="">
+                  {fileTradesAnnotation.length === 0
+                    ? 'Aucun trade dans ce filtre'
+                    : `— Choisir un trade (${fileTradesAnnotation.length}) —`}
+                </option>
+                {fileTradesAnnotation.map((t) => {
+                  const cls = extraireClassificationDuTrade(t);
+                  const lbl = LABELS_STATUT_TRI[cls.statutTri];
+                  const ctx = extraireContexteReplay(t);
+                  const dateTxt = ctx?.timestamp
+                    ? new Date(ctx.timestamp * 1000).toISOString().slice(0, 10)
+                    : '—';
+                  const nbZones = extraireAnnotationsDuTrade(t).length;
+                  return (
+                    <option key={t.id} value={t.id}>
+                      {lbl.icone} {ctx?.pair || t.pair} {t.direction.toUpperCase()} {(t.result || 'N/A').toUpperCase()} — {dateTxt} ({nbZones}z)
+                    </option>
+                  );
+                })}
+              </select>
 
               <button
                 type="button"
@@ -2852,78 +2991,110 @@ export function BacktestWorkspace() {
                 }}
                 className="px-2 py-1 rounded bg-[#1e222d] hover:bg-[#2a2e39] text-[#d1d4dc] border border-[#2a2e39] text-[11px] disabled:opacity-40 cursor-pointer"
               >
-                {tradeActifPourAnnotation ? 'Suivant ▶' : '🚀 Charger le 1er trade'}
+                {tradeActifPourAnnotation ? 'Suivant ▶' : '🚀 Charger le 1er'}
               </button>
-
-              {tradeActifPourAnnotation ? (
-                <div className="flex items-center gap-1.5 px-2 py-0.5 rounded bg-[#131722] border border-[#2a2e39] text-[11px]">
-                  <span className="font-bold text-white">
-                    {tradeActifPourAnnotation.backtest_context?.pair || tradeActifPourAnnotation.pair}
-                  </span>
-                  <span className="text-slate-400 font-mono">
-                    {tradeActifPourAnnotation.backtest_context?.timeframe || '4h'}
-                  </span>
-                  <span className={tradeActifPourAnnotation.direction === 'long' ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
-                    {tradeActifPourAnnotation.direction.toUpperCase()}
-                  </span>
-                  <span
-                    className={`px-1.5 rounded text-[10px] font-bold uppercase ${
-                      tradeActifPourAnnotation.result === 'win'
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : tradeActifPourAnnotation.result === 'loss'
-                          ? 'bg-rose-500/20 text-rose-300'
-                          : 'bg-amber-500/20 text-amber-300'
-                    }`}
-                  >
-                    {tradeActifPourAnnotation.result || 'N/A'}
-                  </span>
-                  <span className="text-slate-400 font-mono">
-                    {new Date(
-                      normaliserTempsAnnotationEnSecondes(tradeActifPourAnnotation.backtest_context?.timestamp) * 1000
-                    )
-                      .toISOString()
-                      .slice(0, 10)}
-                  </span>
-                  <span className="text-amber-300 font-mono">
-                    ({indexTradeFileActuel >= 0 ? `${indexTradeFileActuel + 1}/${fileTradesAnnotation.length}` : `${fileTradesAnnotation.length}`})
-                  </span>
-                </div>
-              ) : (
-                <span className="text-[11px] text-amber-200/80">
-                  Nouveau trade en Replay : tes marqueurs seront joints automatiquement lors de la sauvegarde.
-                </span>
-              )}
             </div>
 
-            {tradeActifPourAnnotation && (
-              <div className="flex items-center gap-1.5">
+            {tradeActifPourAnnotation ? (
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <button
                   type="button"
-                  onClick={() => setTradeEnCoursAnnotationId(null)}
+                  onClick={() => chargerTradePourAnnotation(tradeActifPourAnnotation)}
+                  className="px-2 py-1 rounded bg-sky-900/50 hover:bg-sky-800/70 text-sky-200 border border-sky-500/40 text-[11px] cursor-pointer"
+                  title="Recentrer / revenir exactement sur la bougie d'entrée de ce trade"
+                >
+                  🎯 Aller à l'entrée
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTradeEnCoursAnnotationId(null);
+                    chargerChampsTriLocaux(null);
+                  }}
                   className="px-2 py-1 rounded bg-[#1e222d] hover:bg-[#2a2e39] text-slate-300 border border-[#2a2e39] text-[11px] cursor-pointer"
                   title="Quitter ce trade et repasser en mode nouveau trade libre"
                 >
                   Détacher
                 </button>
+              </div>
+            ) : (
+              <span className="text-[11px] text-amber-200/80">
+                Choisis un trade dans la liste (ou en Replay libre, tes zones seront jointes à la sauvegarde).
+              </span>
+            )}
+          </div>
+
+          {/* Ligne 3 : Classification rapide en 1 clic du trade actif */}
+          {tradeActifPourAnnotation && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-amber-500/20">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span
+                  className={`px-2 py-0.5 rounded border text-[10px] font-bold whitespace-nowrap ${LABELS_STATUT_TRI[statutTriCourant].classeBadge}`}
+                >
+                  {LABELS_STATUT_TRI[statutTriCourant].icone} {LABELS_STATUT_TRI[statutTriCourant].court}
+                </span>
+
+                <select
+                  value={qualiteSetupCourante}
+                  onChange={(e) => setQualiteSetupCourante(e.target.value as QualiteSetupTri | '')}
+                  className="bg-[#1e222d] text-[#d1d4dc] border border-[#2a2e39] rounded px-2 py-1 text-[11px] outline-none"
+                  title="Qualité du setup pour l'entraînement / calibrage du robot"
+                >
+                  <option value="">Qualité : —</option>
+                  <option value="A+">⭐ A+ Référence</option>
+                  <option value="standard">Standard</option>
+                  <option value="piege_perdant">🪤 Piège perdant</option>
+                </select>
+
+                <input
+                  type="text"
+                  value={noteTriCourante}
+                  onChange={(e) => setNoteTriCourante(e.target.value)}
+                  placeholder="Note de tri (ex: sprint mou, beau cas d'école...)"
+                  className="w-56 sm:w-64 bg-[#131722] text-[#e2e8f0] placeholder-slate-500 border border-[#2a2e39] rounded px-2 py-1 text-[11px] outline-none focus:border-amber-400"
+                />
+              </div>
+
+              <div className="flex items-center gap-1.5 flex-wrap">
                 <button
                   type="button"
                   onClick={() => handleEnregistrerAnnotationsTrade(false)}
                   disabled={sauvegardeAnnotationEnCours}
-                  className="px-2.5 py-1 rounded bg-emerald-700 hover:bg-emerald-600 text-white font-semibold text-[11px] disabled:opacity-50 cursor-pointer"
+                  className="px-2 py-1 rounded bg-[#1e222d] hover:bg-[#2a2e39] text-slate-200 border border-[#2a2e39] font-semibold text-[11px] disabled:opacity-50 cursor-pointer"
+                  title="Sauvegarder les zones et la note sans changer de trade"
                 >
-                  💾 Enregistrer
+                  💾 Sauver
                 </button>
                 <button
                   type="button"
-                  onClick={() => handleEnregistrerAnnotationsTrade(true)}
+                  onClick={() => handleEnregistrerAnnotationsTrade(true, 'retenu_autoroute')}
+                  disabled={sauvegardeAnnotationEnCours}
+                  className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] disabled:opacity-50 cursor-pointer"
+                  title="Classer ce trade comme vrai setup Autoroute, sauver les zones et passer au suivant"
+                >
+                  ✅ Retenir (Autoroute) ▶
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleEnregistrerAnnotationsTrade(true, 'cas_limite_piege')}
                   disabled={sauvegardeAnnotationEnCours}
                   className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] disabled:opacity-50 cursor-pointer"
+                  title="Classer comme cas limite ou piège instructif et passer au suivant"
                 >
-                  {sauvegardeAnnotationEnCours ? '⏳ Sauvegarde...' : '💾 Sauver & Suivant ▶'}
+                  ⚠️ Cas limite ▶
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleEnregistrerAnnotationsTrade(true, 'exclu_hors_setup')}
+                  disabled={sauvegardeAnnotationEnCours}
+                  className="px-2.5 py-1 rounded bg-rose-700 hover:bg-rose-600 text-white font-bold text-[11px] disabled:opacity-50 cursor-pointer"
+                  title="Exclure ce trade (hors setup) pour ne plus le voir dans À trier et passer au suivant"
+                >
+                  🚫 Exclure ▶
                 </button>
               </div>
-            )}
-          </div>
+            </div>
+          )}
         </div>
       )}
 

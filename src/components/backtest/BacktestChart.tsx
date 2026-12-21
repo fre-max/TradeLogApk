@@ -189,31 +189,47 @@ const CONFIG_OUTILS: Record<string, {
     instructions: ['🔍 Cliquez sur un setup ou utilisez les boutons ◀ / ▶ pour inspecter les S/R, UOP et TP'],
     couleurPreview: '#06b6d4',
   },
-  // Outils d'annotation vérité terrain (Overmitigation, Ligne de Départ, Purge/BOS, Aimant TP)
+  // Outils d'annotation vérité terrain (Avant-Départ, Autoroute Overmitigée, Ligne de Départ, Sprint, Purge/BOS, Aimant TP)
+  'annot-avant-depart': {
+    ancres: 2,
+    instructions: [
+      '🟣 Avant-Départ : cliquez sur le début de la préparation / manipulation avant départ',
+      '🟣 Avant-Départ : cliquez sur le coin opposé pour fermer la zone',
+    ],
+    couleurPreview: '#8b5cf6',
+  },
   'annot-overmitigation': {
     ancres: 2,
     instructions: [
-      '🟠 Overmitigation : cliquez sur le premier coin de la zone travaillée',
-      '🟠 Overmitigation : cliquez sur le coin opposé pour fermer la zone',
+      "🟠 Autoroute Overmit. : cliquez sur le début de l'autoroute overmitigée",
+      '🟠 Autoroute Overmit. : cliquez sur le coin opposé pour fermer la zone',
     ],
     couleurPreview: '#f59e0b',
   },
   'annot-ligne-depart': {
     ancres: 2,
     instructions: [
-      '🔵 Ligne de Départ : cliquez au début du bloc de bougies de départ',
+      '🔵 Ligne de Départ : cliquez au début du bloc de bougies avant le sprint',
       '🔵 Ligne de Départ : cliquez à la fin du bloc pour fermer la boîte',
     ],
     couleurPreview: '#06b6d4',
   },
+  'annot-sprint-depart': {
+    ancres: 2,
+    instructions: [
+      "⚡ Sprint : cliquez au début de l'impulsion / cassure sur l'autoroute",
+      '⚡ Sprint : cliquez sur le coin opposé pour fermer la zone du sprint',
+    ],
+    couleurPreview: '#eab308',
+  },
   'annot-point-cle': {
     ancres: 1,
-    instructions: ['🟣 Point Clé Structure : cliquez sur le sommet/creux de Purge ou BOS'],
-    couleurPreview: '#a855f7',
+    instructions: ['📍 Purge / BOS : cliquez sur le sommet/creux exact de Purge ou BOS'],
+    couleurPreview: '#d946ef',
   },
   'annot-aimant-tp': {
     ancres: 1,
-    instructions: ['🎯 Aimant TP : cliquez sur le repère exact utilisé pour poser ton Take Profit'],
+    instructions: ["🎯 Aimant TP : cliquez sur la fin d'autoroute visée pour ton Take Profit"],
     couleurPreview: '#10b981',
   },
 };
@@ -1231,8 +1247,9 @@ export const BacktestChart = React.forwardRef<
             ctx.setLineDash([]);
           }
 
-          // Étiquette compacte au-dessus du coin supérieur gauche
-          const texteBadge = `${cfgAnnot.icone} ${cfgAnnot.labelCourt} [${annot.timeframe}]`;
+          // Étiquette compacte au-dessus du coin supérieur gauche (+ note courte si renseignée)
+          const extraitNote = annot.note?.trim() ? ` — ${annot.note.trim().slice(0, 24)}` : '';
+          const texteBadge = `${cfgAnnot.icone} ${cfgAnnot.labelCourt} [${annot.timeframe}]${extraitNote}`;
           ctx.font = 'bold 10px Inter, system-ui, sans-serif';
           const textW = ctx.measureText(texteBadge).width;
           const badgeY = Math.max(16, yTop - 4);
@@ -1262,7 +1279,8 @@ export const BacktestChart = React.forwardRef<
           ctx.lineWidth = 1.5;
           ctx.stroke();
 
-          const texteBadge = `${cfgAnnot.icone} ${cfgAnnot.labelCourt} [${annot.timeframe}]`;
+          const extraitNote = annot.note?.trim() ? ` — ${annot.note.trim().slice(0, 24)}` : '';
+          const texteBadge = `${cfgAnnot.icone} ${cfgAnnot.labelCourt} [${annot.timeframe}]${extraitNote}`;
           ctx.font = 'bold 10px Inter, system-ui, sans-serif';
           const textW = ctx.measureText(texteBadge).width;
           const badgeX = Math.min(canvas.width - textW - 14, x1 + 10);
@@ -1341,7 +1359,11 @@ export const BacktestChart = React.forwardRef<
 
       if (ancres.length >= 1) {
         const derniere = ancres[ancres.length - 1];
-        if (currentTool === 'annot-overmitigation' || currentTool === 'annot-ligne-depart') {
+        const typeAnnotPreview = outilIdVersTypeAnnotation(currentTool);
+        const estRectAnnotation = typeAnnotPreview
+          ? CONFIG_ANNOTATIONS_MANUELLES[typeAnnotPreview].forme === 'rectangle'
+          : false;
+        if (estRectAnnotation) {
           // Prévisualisation directe du rectangle d'annotation en cours de tracé
           const x = Math.min(derniere.px, souris.x);
           const y = Math.min(derniere.py, souris.y);

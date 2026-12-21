@@ -12,6 +12,11 @@ import { useTradeImages } from '@/hooks/useTradeImages'
 import { useCatalog } from '@/hooks/useCatalog'
 import { useLocalDatabase } from '@/store/useLocalDatabase'
 import { extraireContexteReplay } from '@/lib/replayHelper'
+import {
+  LABELS_STATUT_TRI,
+  extraireAnnotationsDuTrade,
+  extraireClassificationDuTrade,
+} from '@/types/annotationTrade'
 
 /**
  * Panneau latéral qui affiche le détail complet d'un trade.
@@ -35,6 +40,8 @@ export function TradeDetail() {
 
   // Reconstitution intelligente du contexte de replay (compatible avec toutes les positions en DB)
   const contexteReplay = useMemo(() => extraireContexteReplay(selectedTrade), [selectedTrade])
+  const classificationBot = useMemo(() => extraireClassificationDuTrade(selectedTrade), [selectedTrade])
+  const nbZonesAnnotees = useMemo(() => extraireAnnotationsDuTrade(selectedTrade).length, [selectedTrade])
 
   // 1️⃣ Hooks pour les données associées (Raisons, Images, Stratégies, Familles)
   const { data: tradeReasons } = useTradeReasons(selectedTrade?.id)
@@ -216,6 +223,21 @@ export function TradeDetail() {
               <option value="B" className="bg-[#1e222d] text-indigo-400 font-bold">🔵 Note B</option>
             </select>
 
+            {/* Badge de tri & zones annotées pour le nouveau robot */}
+            {(classificationBot.statutTri !== 'a_trier' || nbZonesAnnotees > 0) && (
+              <span
+                className={cn(
+                  'hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-bold',
+                  LABELS_STATUT_TRI[classificationBot.statutTri].classeBadge
+                )}
+                title={classificationBot.noteTri || 'Statut de tri pour le calibrage du robot'}
+              >
+                {LABELS_STATUT_TRI[classificationBot.statutTri].icone}{' '}
+                {LABELS_STATUT_TRI[classificationBot.statutTri].court}
+                {nbZonesAnnotees > 0 && ` (${nbZonesAnnotees}z)`}
+              </span>
+            )}
+
             {/* Boutons à droite */}
             <div className="flex items-center gap-1.5 ml-auto">
               <button
@@ -239,17 +261,30 @@ export function TradeDetail() {
               </button>
 
               {contexteReplay && (
-                <button
-                  onClick={() => {
-                    lancerRestaurationContexte(contexteReplay)
-                    closeDetail()
-                    navigate('/backtest')
-                  }}
-                  title="Rejouer ce trade sur le graphique du Backtest au moment précis de l'entrée"
-                  className="px-2.5 py-1.5 bg-accent/25 border border-accent/40 text-accent rounded-md text-[12px] font-semibold hover:bg-accent/40 hover:text-white transition-all flex items-center gap-1 shadow-sm"
-                >
-                  🔄 <span className="hidden sm:inline">Rejouer</span>
-                </button>
+                <>
+                  <button
+                    onClick={() => {
+                      lancerRestaurationContexte({ ...contexteReplay, ouvrirModeAnnotation: true })
+                      closeDetail()
+                      navigate('/backtest')
+                    }}
+                    title="Ouvrir directement l'Atelier de Tri & Annotation sur la bougie d'entrée de ce trade"
+                    className="px-2.5 py-1.5 bg-amber-500/20 border border-amber-500/50 text-amber-300 rounded-md text-[12px] font-semibold hover:bg-amber-500 hover:text-slate-950 transition-all flex items-center gap-1 shadow-sm"
+                  >
+                    🏷️ <span className="hidden sm:inline">Trier / Annoter</span>
+                  </button>
+                  <button
+                    onClick={() => {
+                      lancerRestaurationContexte(contexteReplay)
+                      closeDetail()
+                      navigate('/backtest')
+                    }}
+                    title="Rejouer ce trade sur le graphique du Backtest au moment précis de l'entrée"
+                    className="px-2.5 py-1.5 bg-accent/25 border border-accent/40 text-accent rounded-md text-[12px] font-semibold hover:bg-accent/40 hover:text-white transition-all flex items-center gap-1 shadow-sm"
+                  >
+                    🔄 <span className="hidden sm:inline">Rejouer</span>
+                  </button>
+                </>
               )}
 
               <button

@@ -19,6 +19,11 @@ import type { TradeWithSteps } from '@/types'
 import { useBacktestStore } from '@/store/backtestStore'
 import { extraireContexteReplay } from '@/lib/replayHelper'
 import { useLocalDatabase } from '@/store/useLocalDatabase'
+import {
+  LABELS_STATUT_TRI,
+  extraireAnnotationsDuTrade,
+  extraireClassificationDuTrade,
+} from '@/types/annotationTrade'
 
 // ─── TradeTable ───────────────────────────────────────────
 // Tableau principal des trades avec :
@@ -61,7 +66,28 @@ export function TradeTable() {
       }),
       col.accessor('pair', {
         header: 'Paire',
-        cell: (info) => <span className="text-txt font-medium">{info.getValue()}</span>,
+        cell: (info) => {
+          const trade = info.row.original
+          const cls = extraireClassificationDuTrade(trade)
+          const nbZones = extraireAnnotationsDuTrade(trade).length
+          return (
+            <div className="flex items-center gap-1.5">
+              <span className="text-txt font-medium">{info.getValue()}</span>
+              {(cls.statutTri !== 'a_trier' || nbZones > 0) && (
+                <span
+                  className={cn(
+                    'inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] font-bold',
+                    LABELS_STATUT_TRI[cls.statutTri].classeBadge
+                  )}
+                  title={`${LABELS_STATUT_TRI[cls.statutTri].court}${nbZones > 0 ? ` · ${nbZones} zone(s)` : ''}${cls.noteTri ? ` — ${cls.noteTri}` : ''}`}
+                >
+                  {LABELS_STATUT_TRI[cls.statutTri].icone}
+                  {nbZones > 0 && <span>{nbZones}z</span>}
+                </span>
+              )}
+            </div>
+          )
+        },
       }),
       col.accessor('direction', {
         header: journalType === 'bias' ? 'Biais' : 'Direction',
@@ -215,17 +241,30 @@ export function TradeTable() {
             return (
               <div className="flex gap-1.5">
                 {contexte && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      lancerRestaurationContexte(contexte)
-                      navigate('/backtest')
-                    }}
-                    title="Rejouer ce trade dans le Backtest au moment précis"
-                    className="px-2.5 py-1.5 bg-accent/20 border border-accent/40 text-accent rounded-md text-[11.5px] font-semibold hover:bg-accent hover:text-white transition-all flex items-center gap-1"
-                  >
-                    🔄 Rejouer
-                  </button>
+                  <>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        lancerRestaurationContexte({ ...contexte, ouvrirModeAnnotation: true })
+                        navigate('/backtest')
+                      }}
+                      title="Trier et annoter les zones de ce trade pour le robot"
+                      className="px-2 py-1.5 bg-amber-500/20 border border-amber-500/40 text-amber-300 rounded-md text-[11.5px] font-semibold hover:bg-amber-500 hover:text-slate-950 transition-all"
+                    >
+                      🏷️
+                    </button>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        lancerRestaurationContexte(contexte)
+                        navigate('/backtest')
+                      }}
+                      title="Rejouer ce trade dans le Backtest au moment précis"
+                      className="px-2.5 py-1.5 bg-accent/20 border border-accent/40 text-accent rounded-md text-[11.5px] font-semibold hover:bg-accent hover:text-white transition-all flex items-center gap-1"
+                    >
+                      🔄 Rejouer
+                    </button>
+                  </>
                 )}
                 <button
                   onClick={(e) => {
@@ -292,17 +331,30 @@ export function TradeTable() {
             return (
               <div className="flex gap-1.5">
                 {contexte && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation()
-                      lancerRestaurationContexte(contexte)
-                      navigate('/backtest')
-                    }}
-                    title="Rejouer ce trade dans le Backtest au moment précis"
-                    className="px-2.5 py-1.5 bg-accent/20 border border-accent/40 text-accent rounded-md text-[11.5px] font-semibold hover:bg-accent hover:text-white transition-all flex items-center gap-1"
-                  >
-                    🔄 Rejouer
-                  </button>
+                  <>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        lancerRestaurationContexte({ ...contexte, ouvrirModeAnnotation: true })
+                        navigate('/backtest')
+                      }}
+                      title="Trier et annoter les zones de ce trade pour le robot"
+                      className="px-2 py-1.5 bg-amber-500/20 border border-amber-500/40 text-amber-300 rounded-md text-[11.5px] font-semibold hover:bg-amber-500 hover:text-slate-950 transition-all"
+                    >
+                      🏷️
+                    </button>
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        lancerRestaurationContexte(contexte)
+                        navigate('/backtest')
+                      }}
+                      title="Rejouer ce trade dans le Backtest au moment précis"
+                      className="px-2.5 py-1.5 bg-accent/20 border border-accent/40 text-accent rounded-md text-[11.5px] font-semibold hover:bg-accent hover:text-white transition-all flex items-center gap-1"
+                    >
+                      🔄 Rejouer
+                    </button>
+                  </>
                 )}
                 <button
                   onClick={(e) => {
@@ -373,17 +425,30 @@ export function TradeTable() {
           return (
             <div className="flex gap-1.5">
               {contexte && (
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    lancerRestaurationContexte(contexte)
-                    navigate('/backtest')
-                  }}
-                  title="Rejouer ce trade dans le Backtest au moment précis"
-                  className="px-2.5 py-1.5 bg-accent/20 border border-accent/40 text-accent rounded-md text-[11.5px] font-semibold hover:bg-accent hover:text-white transition-all flex items-center gap-1"
-                >
-                  🔄 Rejouer
-                </button>
+                <>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      lancerRestaurationContexte({ ...contexte, ouvrirModeAnnotation: true })
+                      navigate('/backtest')
+                    }}
+                    title="Trier et annoter les zones de ce trade pour le robot"
+                    className="px-2 py-1.5 bg-amber-500/20 border border-amber-500/40 text-amber-300 rounded-md text-[11.5px] font-semibold hover:bg-amber-500 hover:text-slate-950 transition-all"
+                  >
+                    🏷️
+                  </button>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      lancerRestaurationContexte(contexte)
+                      navigate('/backtest')
+                    }}
+                    title="Rejouer ce trade dans le Backtest au moment précis"
+                    className="px-2.5 py-1.5 bg-accent/20 border border-accent/40 text-accent rounded-md text-[11.5px] font-semibold hover:bg-accent hover:text-white transition-all flex items-center gap-1"
+                  >
+                    🔄 Rejouer
+                  </button>
+                </>
               )}
               <button
                 onClick={(e) => {
@@ -559,6 +624,8 @@ export function TradeTable() {
           const estWin = trade.result === 'win'
           const estLoss = trade.result === 'loss'
           const estBE = trade.result === 'breakeven'
+          const clsTri = extraireClassificationDuTrade(trade)
+          const nbZones = extraireAnnotationsDuTrade(trade).length
 
           return (
             <div
@@ -570,6 +637,18 @@ export function TradeTable() {
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-1.5">
                   <span className="font-bold text-txt text-base tracking-tight">{trade.pair}</span>
+                  {(clsTri.statutTri !== 'a_trier' || nbZones > 0) && (
+                    <span
+                      className={cn(
+                        'inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10px] font-bold',
+                        LABELS_STATUT_TRI[clsTri.statutTri].classeBadge
+                      )}
+                      title={LABELS_STATUT_TRI[clsTri.statutTri].court}
+                    >
+                      {LABELS_STATUT_TRI[clsTri.statutTri].icone}
+                      {nbZones > 0 && <span>{nbZones}z</span>}
+                    </span>
+                  )}
                   <span className={cn(
                     "px-2 py-0.5 rounded text-[10px] font-bold uppercase",
                     estLong ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30" : "bg-rose-500/15 text-rose-400 border border-rose-500/30"
@@ -647,16 +726,29 @@ export function TradeTable() {
 
                 <div className="flex items-center gap-2">
                   {contexte && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        lancerRestaurationContexte(contexte)
-                        navigate('/backtest')
-                      }}
-                      className="px-3 py-1.5 bg-accent/20 border border-accent/40 text-accent rounded-lg text-xs font-bold hover:bg-accent hover:text-white transition-all flex items-center gap-1"
-                    >
-                      🔄 Rejouer
-                    </button>
+                    <>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          lancerRestaurationContexte({ ...contexte, ouvrirModeAnnotation: true })
+                          navigate('/backtest')
+                        }}
+                        title="Trier et annoter les zones de ce trade pour le robot"
+                        className="px-2.5 py-1.5 bg-amber-500/20 border border-amber-500/40 text-amber-300 rounded-lg text-xs font-bold hover:bg-amber-500 hover:text-slate-950 transition-all"
+                      >
+                        🏷️
+                      </button>
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          lancerRestaurationContexte(contexte)
+                          navigate('/backtest')
+                        }}
+                        className="px-3 py-1.5 bg-accent/20 border border-accent/40 text-accent rounded-lg text-xs font-bold hover:bg-accent hover:text-white transition-all flex items-center gap-1"
+                      >
+                        🔄 Rejouer
+                      </button>
+                    </>
                   )}
                   <button
                     onClick={(e) => {

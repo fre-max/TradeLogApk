@@ -95,6 +95,7 @@ export interface ContexteRestaurationReplay {
     noteQualite?: 'A+' | 'A' | 'B';
     setupName?: string;
   };
+  ouvrirModeAnnotation?: boolean; // Ouvre directement le bandeau Atelier de Tri & Annotation à l'arrivée
 }
 
 /**
@@ -243,6 +244,7 @@ interface BacktestState {
   tradeEnCoursAnnotationId: string | null;
   setAnnotationsManuelles: (liste: AnnotationManuelleTrade[]) => void;
   ajouterAnnotationManuelle: (annotation: AnnotationManuelleTrade) => void;
+  modifierNoteAnnotationManuelle: (id: string, note: string) => void;
   supprimerAnnotationManuelle: (id: string) => void;
   viderAnnotationsManuelles: () => void;
   setAnnotationSelectionneeId: (id: string | null) => void;
@@ -295,6 +297,14 @@ export const useBacktestStore = create<BacktestState>()(
     set((state) => ({
       annotationsManuelles: [...state.annotationsManuelles, annotation],
       annotationSelectionneeId: annotation.id,
+    })),
+  // Met à jour la note descriptive d'un marqueur posé sur le graphique
+  // Exemple : modifierNoteAnnotationManuelle('annot-123', 'FVG H4 nettoyée')
+  modifierNoteAnnotationManuelle: (id, note) =>
+    set((state) => ({
+      annotationsManuelles: state.annotationsManuelles.map((a) =>
+        a.id === id ? { ...a, note: note.trim().length > 0 ? note : undefined } : a
+      ),
     })),
   supprimerAnnotationManuelle: (id) =>
     set((state) => ({
