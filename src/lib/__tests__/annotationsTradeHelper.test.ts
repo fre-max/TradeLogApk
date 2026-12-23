@@ -146,6 +146,21 @@ describe('Atelier de Tri & Annotation Vérité Terrain (annotationTrade & backte
     store.modifierNoteAnnotationManuelle('annot-test-1', '   ');
     expect(useBacktestStore.getState().annotationsManuelles[0].note).toBeUndefined();
 
+    // Vérifie le réajustement tactile de géométrie (même si les coins sont croisés)
+    store.modifierAnnotationManuelle('annot-test-1', {
+      tempsDebut: 1708950000,
+      tempsFin: 1708900000,
+      prixBas: 1.095,
+      prixHaut: 1.085,
+      note: 'Ajusté au doigt',
+    });
+    const maj = useBacktestStore.getState().annotationsManuelles[0];
+    expect(maj.tempsDebut).toBe(1708900000);
+    expect(maj.tempsFin).toBe(1708950000);
+    expect(maj.prixBas).toBe(1.085);
+    expect(maj.prixHaut).toBe(1.095);
+    expect(maj.note).toBe('Ajusté au doigt');
+
     store.supprimerAnnotationManuelle('annot-test-1');
     expect(useBacktestStore.getState().annotationsManuelles).toHaveLength(0);
     expect(useBacktestStore.getState().annotationSelectionneeId).toBeNull();

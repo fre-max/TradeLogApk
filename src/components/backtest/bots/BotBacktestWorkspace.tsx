@@ -33,6 +33,10 @@ import {
   type VersionHistoriqueBot3,
 } from '@/lib/indicators/favoris/bot3_versions';
 import {
+  executerSimulationBot4Autoroute,
+  type ModeZoneDepartBot4,
+} from '@/lib/indicators/favoris/bot4AutorouteOvermitigee';
+import {
   recupererIndicateursStockes,
   sauvegarderIndicateurStocke,
 } from '@/lib/indicators/indicatorEngine';
@@ -138,7 +142,7 @@ export function BotBacktestWorkspace() {
 
   // ─── Sélecteur du Moteur de Bot (Bot 1 Macro vs Bot 3 Ligne Départ vs Bot 2 Prix vs Orchestrateur SMC) ───
   const [moteurBotActif, setMoteurBotActif] = useState<
-    'ORCHESTRATEUR_SMC' | 'BOT1_MACRO' | 'BOT2_PRIX' | 'BOT3_LIGNE_DEPART'
+    'ORCHESTRATEUR_SMC' | 'BOT1_MACRO' | 'BOT2_PRIX' | 'BOT3_LIGNE_DEPART' | 'BOT4_AUTOROUTE'
   >('BOT3_LIGNE_DEPART');
 
   // Réglages simples de Bot 1 — Macro-Fractal
@@ -243,6 +247,16 @@ export function BotBacktestWorkspace() {
   const [bot3RRCible, setBot3RRCible] = useState<number>(2.45);
   const [bot3Carpet15, setBot3Carpet15] = useState<boolean>(false);
   const [bot3ModeMM, setBot3ModeMM] = useState<ModeMoneyManagementBot3>('DRAWDOWN_SCALING');
+
+  // ─── États dédiés à BOT 4 v1.1 — Autoroute Overmitigée (V0 / V6 / V9) ─────
+  const [bot4ModeZoneDepart, setBot4ModeZoneDepart] = useState<ModeZoneDepartBot4>('V9_FILTRE_5B');
+  const [bot4Timeframe, setBot4Timeframe] = useState<'H1' | 'H4'>('H4');
+  const [bot4SeuilTouches, setBot4SeuilTouches] = useState<number>(10);
+  const [bot4RatioDD, setBot4RatioDD] = useState<number>(1.2);
+  const [bot4RRMin, setBot4RRMin] = useState<number>(2.0);
+  const [bot4BreakEvenR, setBot4BreakEvenR] = useState<number>(0);
+  const [bot4TimeStopB, setBot4TimeStopB] = useState<number>(0);
+  const [bot4FiltreHeures, setBot4FiltreHeures] = useState<boolean>(false);
 
   // Applique en 1 clic n'importe quelle version archivée de Bot 3 (v1.0 ou v1.1)
   const appliquerPresetVersionBot3 = (ver: VersionHistoriqueBot3) => {
@@ -543,6 +557,27 @@ export function BotBacktestWorkspace() {
             modeMoneyManagement: bot3ModeMM,
           },
         });
+      } else if (moteurBotActif === 'BOT4_AUTOROUTE') {
+        tfSession = bot4Timeframe;
+        rapport = executerSimulationBot4Autoroute(donneesCompletes, {
+          donneesM1: donneesM1 && donneesM1.length > 200 ? donneesM1 : undefined,
+          paire: paireActuelle,
+          timeframe: timeframeActuel,
+          capitalInitial,
+          risquePourcent,
+          spreadPips,
+          commissionPips,
+          parametresBot4: {
+            modeZoneDepart: bot4ModeZoneDepart,
+            timeframeTravail: bot4Timeframe,
+            seuilTouchesMedDevant: bot4SeuilTouches,
+            ratioMinDevantDerriere: bot4RatioDD,
+            rrMinimum: bot4RRMin,
+            seuilBreakEvenR: bot4BreakEvenR,
+            bougiesTimeStop: bot4TimeStopB,
+            filtrerClotures00_16_20: bot4FiltreHeures,
+          },
+        });
       } else if (moteurBotActif === 'BOT2_PRIX') {
         tfSession = 'D1+H4';
         rapport = executerSimulationBot2PortefeuillePrix(donneesCompletes, {
@@ -596,7 +631,7 @@ export function BotBacktestWorkspace() {
 
   // ─── Action : Ouvrir Bot 1, Bot 2 ou Bot 3 directement sur le graphique Replay ──
   const ouvrirBotVisuelSurReplay = (
-    cible: 'BOT1_MACRO' | 'BOT2_PRIX' | 'BOT3_LIGNE_DEPART'
+    cible: 'BOT1_MACRO' | 'BOT2_PRIX' | 'BOT3_LIGNE_DEPART' | 'BOT4_AUTOROUTE'
   ) => {
     if (!donneesCompletes || donneesCompletes.length < 30) {
       addToast('⚠️ Chargez d\'abord les bougies ci-dessus avant d\'ouvrir le Replay visuel.', 'info');
@@ -608,7 +643,9 @@ export function BotBacktestWorkspace() {
         ? 'script-bot1-macro-fractal'
         : cible === 'BOT3_LIGNE_DEPART'
           ? 'script-bot3-ligne-depart-uop'
-          : 'script-bot2-portefeuille-prix';
+          : cible === 'BOT4_AUTOROUTE'
+            ? 'script-bot4-autoroute-overmitigee'
+            : 'script-bot2-portefeuille-prix';
 
     // Met à jour la visibilité et les réglages de l'indicateur du bot sélectionné
     const scripts = recupererIndicateursStockes();
@@ -616,7 +653,8 @@ export function BotBacktestWorkspace() {
       if (
         s.id === 'script-bot1-macro-fractal' ||
         s.id === 'script-bot2-portefeuille-prix' ||
-        s.id === 'script-bot3-ligne-depart-uop'
+        s.id === 'script-bot3-ligne-depart-uop' ||
+        s.id === 'script-bot4-autoroute-overmitigee'
       ) {
         const estCible = s.id === idScriptCible;
         const nouveauxParams =
@@ -667,6 +705,24 @@ export function BotBacktestWorkspace() {
                   afficherZonesPositions: true,
                   afficherBandeauStats: true,
                 }
+              : cible === 'BOT4_AUTOROUTE' && estCible
+                ? {
+                    ...s.parametres,
+                    modeZoneDepart: bot4ModeZoneDepart,
+                    timeframeTravail: bot4Timeframe,
+                    seuilTouchesMedDevant: bot4SeuilTouches,
+                    ratioMinDevantDerriere: bot4RatioDD,
+                    rrMinimum: bot4RRMin,
+                    seuilBreakEvenR: bot4BreakEvenR,
+                    bougiesTimeStop: bot4TimeStopB,
+                    filtrerClotures00_16_20: bot4FiltreHeures,
+                    spreadFraisPips: spreadPips,
+                    commissionPips,
+                    afficherCouloirOM: true,
+                    afficherLigneDepart: true,
+                    afficherZonesPositions: true,
+                    afficherBandeauStats: true,
+                  }
               : cible === 'BOT2_PRIX' && estCible
                 ? {
                     ...s.parametres,
@@ -694,6 +750,7 @@ export function BotBacktestWorkspace() {
     // ou H1 pour les entrées LTF H1 de Bot 1 si on dispose de M1
     if (donneesM1 && donneesM1.length > 200) {
       const tfCibleReplay =
+        (cible === 'BOT4_AUTOROUTE' && bot4Timeframe === 'H1') ||
         (cible === 'BOT3_LIGNE_DEPART' && bot3TimeframeLD !== 'H4') ||
         (cible === 'BOT1_MACRO' &&
           (bot1FiltreMaturiteLtf !== 'DESACTIVE' ||
@@ -717,7 +774,9 @@ export function BotBacktestWorkspace() {
           ? `Bot 1 (${bot1VersionPreset}) — Macro-Fractal`
           : cible === 'BOT3_LIGNE_DEPART'
             ? 'Bot 3 — Ligne de Départ 3B & Autoroute UOP'
-            : 'Bot 2 — Portefeuille Prix'
+            : cible === 'BOT4_AUTOROUTE'
+              ? `Bot 4 v1.0 — Autoroute Overmitigée (${bot4Timeframe})`
+              : 'Bot 2 — Portefeuille Prix'
       } activé sur le graphique Replay !`,
       'success'
     );
@@ -1061,15 +1120,38 @@ export function BotBacktestWorkspace() {
                 ? `🤖 Bot 1 (${bot1VersionPreset}) — Macro-Fractal (US 2Y + VIX + Micro-W / LD 3B)`
                 : moteurBotActif === 'BOT3_LIGNE_DEPART'
                   ? '🚌 Bot 3 — Sprint Overmitigation & Ligne de Départ (3 Bougies)'
-                  : moteurBotActif === 'BOT2_PRIX'
+                  : moteurBotActif === 'BOT4_AUTOROUTE'
+                    ? `🛣️ Bot 4 v1.0 — Autoroute Overmitigée (${bot4Timeframe})`
+                    : moteurBotActif === 'BOT2_PRIX'
                     ? '🤖 Bot 2 — Portefeuille Prix (Connors D1 + SMC V2 Simple)'
                     : "👑 Chef d'Orchestre SMC (Doji + Shved + UOP)"}
             </strong>
           </span>
         </div>
 
-        {/* Sélecteur des 4 Bots */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-2.5">
+        {/* Sélecteur des 5 Bots */}
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-2.5">
+          <button
+            type="button"
+            onClick={() => setMoteurBotActif('BOT4_AUTOROUTE')}
+            className={cn(
+              'p-3 rounded-xl border text-left transition-all cursor-pointer space-y-1',
+              moteurBotActif === 'BOT4_AUTOROUTE'
+                ? 'bg-amber-500/15 border-amber-400 text-txt shadow-xs'
+                : 'bg-bg/60 border-border text-txt2 hover:bg-surface2'
+            )}
+          >
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-xs font-bold">🛣️ Bot 4 — Autoroute OM</span>
+              <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 font-semibold">
+                v1.0
+              </span>
+            </div>
+            <p className="text-[11px] text-txt3 leading-snug">
+              OM cumulée 70b (&ge;10t) + LD3 + Sprint + TP Pivot Intact + BE +2R + Time-Stop +6b.
+            </p>
+          </button>
+
           <button
             type="button"
             onClick={() => setMoteurBotActif('BOT3_LIGNE_DEPART')}
@@ -1531,6 +1613,157 @@ export function BotBacktestWorkspace() {
                 </div>
               </div>
             </div>
+          </div>
+        )}
+
+        {/* ─── Panneau dédié BOT 4 v1.0 — Autoroute Overmitigée & Gestion Rapide ─── */}
+        {moteurBotActif === 'BOT4_AUTOROUTE' && (
+          <div className="bg-amber-950/15 border border-amber-500/35 rounded-xl p-3.5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-amber-500/20">
+              <div>
+                <span className="text-xs font-bold text-amber-300">
+                  🛣️ Bot 4 v1.2 — Autoroute Overmitigée (
+                  {bot4ModeZoneDepart === 'V0_BASELINE'
+                    ? 'V0'
+                    : bot4ModeZoneDepart === 'V6_BOITE_5B'
+                      ? 'V6'
+                      : bot4ModeZoneDepart === 'V10_PROPULSION_FREIN'
+                        ? 'V10'
+                        : bot4ModeZoneDepart === 'V11_ENTONNOIR'
+                          ? 'V11'
+                          : bot4ModeZoneDepart === 'V12_SURCOUCHE_PROPULSION'
+                            ? 'V12'
+                            : 'V9'}{' '}
+                  · {bot4Timeframe})
+                </span>
+                <p className="text-[11px] text-txt3 mt-0.5">
+                  Compare visuellement V0, V9 (H4), V6 (H1), V10 (Propulsion 🚀 → Frein 🧊), V11 (Entonnoir 🔻 → 🧊) et V12 (Sur-couche OM ≥8t + 🚀 → 🧊). BE +{bot4BreakEvenR}R · TS +{bot4TimeStopB}b.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => ouvrirBotVisuelSurReplay('BOT4_AUTOROUTE')}
+                disabled={!donneesCompletes || donneesCompletes.length < 30}
+                className="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-50 transition-all cursor-pointer self-start sm:self-auto shrink-0"
+              >
+                👁️ Voir sur Replay
+              </button>
+            </div>
+
+            {/* Sélection rapide de la variante à tester visuellement (V0 / V6 / V9 / V10 / V11 / V12) */}
+            <div className="flex flex-wrap items-center gap-2">
+              {(
+                [
+                  { id: 'V0_BASELINE', label: 'V0 · Baseline' },
+                  { id: 'V9_FILTRE_5B', label: 'V9 · H4 (+68R, 8/9)' },
+                  { id: 'V6_BOITE_5B', label: 'V6 · H1 (+78R OOS)' },
+                  { id: 'V10_PROPULSION_FREIN', label: 'V10 · 🚀 Prop. → 🧊 Frein' },
+                  { id: 'V11_ENTONNOIR', label: 'V11 · 🔻 Entonnoir' },
+                  { id: 'V12_SURCOUCHE_PROPULSION', label: 'V12 · 🧱 Sur-couche + 🚀' },
+                ] as const
+              ).map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  onClick={() => setBot4ModeZoneDepart(preset.id)}
+                  className={cn(
+                    'px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-all cursor-pointer',
+                    bot4ModeZoneDepart === preset.id
+                      ? 'bg-amber-500 text-slate-950 border-amber-300 shadow-sm'
+                      : 'bg-surface border-border text-txt2 hover:border-amber-500/50'
+                  )}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+              <label className="space-y-1">
+                <span className="text-[10.5px] font-semibold text-txt3 block">Unité</span>
+                <select
+                  value={bot4Timeframe}
+                  onChange={(e) => setBot4Timeframe(e.target.value as 'H1' | 'H4')}
+                  className="w-full px-2 py-1.5 rounded-lg bg-surface border border-border text-txt text-xs"
+                >
+                  <option value="H4">H4 (Swing)</option>
+                  <option value="H1">H1 (Rapide)</option>
+                </select>
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-[10.5px] font-semibold text-txt3 block">Densité OM min</span>
+                <input
+                  type="number"
+                  min={3}
+                  max={25}
+                  value={bot4SeuilTouches}
+                  onChange={(e) => setBot4SeuilTouches(Number(e.target.value) || 3)}
+                  className="w-full px-2 py-1.5 rounded-lg bg-surface border border-border text-txt text-xs font-mono"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-[10.5px] font-semibold text-txt3 block">Ratio Dev./Der.</span>
+                <input
+                  type="number"
+                  min={0.5}
+                  max={4}
+                  step={0.1}
+                  value={bot4RatioDD}
+                  onChange={(e) => setBot4RatioDD(Number(e.target.value) || 1)}
+                  className="w-full px-2 py-1.5 rounded-lg bg-surface border border-border text-txt text-xs font-mono"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-[10.5px] font-semibold text-txt3 block">R:R min</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={6}
+                  step={0.1}
+                  value={bot4RRMin}
+                  onChange={(e) => setBot4RRMin(Number(e.target.value) || 1)}
+                  className="w-full px-2 py-1.5 rounded-lg bg-surface border border-border text-txt text-xs font-mono"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-[10.5px] font-semibold text-txt3 block">Break-Even (R)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={4}
+                  step={0.25}
+                  value={bot4BreakEvenR}
+                  onChange={(e) => setBot4BreakEvenR(Number(e.target.value))}
+                  className="w-full px-2 py-1.5 rounded-lg bg-surface border border-border text-txt text-xs font-mono"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-[10.5px] font-semibold text-txt3 block">Time-Stop (b)</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={24}
+                  value={bot4TimeStopB}
+                  onChange={(e) => setBot4TimeStopB(Number(e.target.value))}
+                  className="w-full px-2 py-1.5 rounded-lg bg-surface border border-border text-txt text-xs font-mono"
+                />
+              </label>
+            </div>
+
+            <label className="inline-flex items-center gap-2 text-[11.5px] text-txt2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={bot4FiltreHeures}
+                onChange={(e) => setBot4FiltreHeures(e.target.checked)}
+                className="accent-amber-500"
+              />
+              <span>Filtrer uniquement les bougies de clôture 00h / 16h / 20h UTC</span>
+            </label>
           </div>
         )}
 
@@ -2462,7 +2695,9 @@ export function BotBacktestWorkspace() {
                       ? 'bg-emerald-600 hover:bg-emerald-500 text-white border-emerald-400 shadow-emerald-500/20 hover:shadow-md'
                       : moteurBotActif === 'BOT3_LIGNE_DEPART'
                         ? 'bg-cyan-600 hover:bg-cyan-500 text-white border-cyan-400 shadow-cyan-500/20 hover:shadow-md'
-                        : 'bg-blue-600 hover:bg-blue-500 text-white border-blue-400 shadow-blue-500/20 hover:shadow-md'
+                        : moteurBotActif === 'BOT4_AUTOROUTE'
+                          ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-300 shadow-amber-500/20 hover:shadow-md'
+                          : 'bg-blue-600 hover:bg-blue-500 text-white border-blue-400 shadow-blue-500/20 hover:shadow-md'
                 )}
               >
                 <span className="text-base">👁️</span>

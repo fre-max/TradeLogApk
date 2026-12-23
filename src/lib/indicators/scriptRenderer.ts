@@ -8,6 +8,7 @@ import { dessinerProtectedSwings } from './protectedSwingsRenderer';
 import { dessinerZigZag } from './zigzagRenderer';
 import { dessinerUnmitigatedVolumeProfile } from './unmitigatedVolumeProfileRenderer';
 import { dessinerUnmitigatedOverlapProfile } from '@/lib/bot/modules';
+import type { ResultatCloturesHoraires } from './cloturesHoraires';
 
 /**
  * Fonction unifiée pour projeter le rendu d'un indicateur scriptable sur le canvas.
@@ -38,6 +39,8 @@ export function dessinerResultatIndicateur(
     dessinerUnmitigatedVolumeProfile(ctx, resultat.donnees as any, chart, series, bougies, script.parametres);
   } else if (resultat.typeSpecial === 'unmitigated-overlap-profile' && resultat.donnees) {
     dessinerUnmitigatedOverlapProfile(ctx, resultat.donnees as any, chart, series, bougies, script.parametres);
+  } else if (resultat.typeSpecial === 'clotures-horaires' && resultat.donnees) {
+    dessinerCloturesHoraires(ctx, resultat.donnees as ResultatCloturesHoraires, chart, series, bougies, script.parametres);
   } else if (resultat.typeSpecial === 'orchestrateur-smc' && resultat.donnees) {
     // 📊 Affiche l'histogramme Volume Profile des chevauchements ayant déterminé le TP sur les setups confirmés
     // + 📐 Affiche l'objet Position Long/Short style TradingView pour chaque position prise en LTF !
@@ -62,6 +65,102 @@ export function dessinerResultatIndicateur(
   if (resultat.primitives) {
     dessinerPrimitivesIndicateur(ctx, resultat.primitives, chart, series, bougies);
   }
+}
+
+/**
+ * Met en évidence les bougies qui se clôturent exactement à 00h, 16h ou 20h
+ * avec colonne verticale translucide, encadrement [high, low] et pilule horaire.
+ *
+ * Exemple :
+ * dessinerCloturesHoraires(ctx, donnees, chart, series, bougies, script.parametres);
+ */
+function dessinerCloturesHoraires(
+  ctx: CanvasRenderingContext2D,
+  donnees: ResultatCloturesHoraires,
+  chart: IChartApi,
+  series: ISeriesApi<'Candlestick'>,
+  bougies: Bougie[],
+  parametres: Record<string, any> = {}
+): void {
+  const marquees = donnees?.bougiesMarquees || [];
+  if (marquees.length === 0) return;
+
+  const afficherColonne = parametres.afficherColonneVerticale !== false;
+  const afficherEncadrement = parametres.afficherEncadrementBougie !== false;
+  const afficherBadge = parametres.afficherBadgeHeure !== false;
+
+  const timeScale = chart.timeScale();
+  const canvasH = ctx.canvas.height;
+  const canvasW = ctx.canvas.width;
+
+  // Estime l'espacement entre deux bougies visibles pour centrer proprement la colonne
+  let espacementPx = 10;
+  if (bougies.length >= 2) {
+    const xA = timeScale.timeToCoordinate(bougies[bougies.length - 1].time as Time);
+    const xB = timeScale.timeToCoordinate(bougies[bougies.length - 2].time as Time);
+    if (xA !== null && xB !== null && Math.abs(xA - xB) > 0) {
+      espacementPx = Math.abs(xA - xB);
+    }
+  }
+  const largeurCol = Math.max(8, Math.min(26, espacementPx * 0.85));
+  const demiLarg = largeurCol / 2;
+
+  ctx.save();
+  for (const item of marquees) {
+    const x = timeScale.timeToCoordinate(item.tempsOuverture as Time);
+    if (x === null || x < -30 || x > canvasW + 30) continue;
+
+    // 1️⃣ Colonne verticale translucide pleine hauteur + ligne pointillée centrale
+    if (afficherColonne) {
+      ctx.fillStyle = item.couleurFond;
+      ctx.globalAlpha = 0.45;
+      ctx.fillRect(x - demiLarg, 0, largeurCol, canvasH);
+      ctx.globalAlpha = 0.7;
+      ctx.strokeStyle = item.couleur;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, canvasH);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+    }
+
+    const yHaut = series.priceToCoordinate(item.high);
+    const yBas = series.priceToCoordinate(item.low);
+    if (yHaut === null || yBas === null) continue;
+
+    const yTop = Math.min(yHaut, yBas) - 2;
+    const hBox = Math.max(6, Math.abs(yBas - yHaut) + 4);
+
+    // 2️⃣ Encadrement net de la bougie entre son High et son Low
+    if (afficherEncadrement) {
+      ctx.fillStyle = item.couleurFond;
+      ctx.fillRect(x - demiLarg, yTop, largeurCol, hBox);
+      ctx.strokeStyle = item.couleur;
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x - demiLarg, yTop, largeurCol, hBox);
+    }
+
+    // 3️⃣ Pilule horaire compacte au-dessus de la mèche haute
+    if (afficherBadge) {
+      ctx.font = 'bold 10px Inter, system-ui, sans-serif';
+      const wBadge = ctx.measureText(item.labelHeure).width + 10;
+      const xBadge = Math.max(2, Math.min(canvasW - wBadge - 2, x - wBadge / 2));
+      const yBadge = Math.max(4, yTop - 19);
+      ctx.fillStyle = '#0f172a';
+      ctx.strokeStyle = item.couleur;
+      ctx.lineWidth = 1.4;
+      ctx.fillRect(xBadge, yBadge, wBadge, 15);
+      ctx.strokeRect(xBadge, yBadge, wBadge, 15);
+      ctx.fillStyle = item.couleur;
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(item.labelHeure, xBadge + 5, yBadge + 7.5);
+    }
+  }
+  ctx.restore();
 }
 
 /**

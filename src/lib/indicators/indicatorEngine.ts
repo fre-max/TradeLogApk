@@ -36,7 +36,9 @@ import { calculerOrderBlocksProtegesVagues } from './favoris/orderBlocksProteges
 import { calculerBot1MacroFractal } from './favoris/bot1MacroFractal';
 import { calculerBot2PortefeuillePrix } from './favoris/bot2PortefeuillePrix';
 import { calculerBot3LigneDepartUop } from './favoris/bot3LigneDepartUop';
+import { calculerBot4AutorouteOvermitigee } from './favoris/bot4AutorouteOvermitigee';
 import { calculerMiniBosSweepChoch } from './favoris/miniBosSweepChoch';
+import { calculerCloturesHoraires } from './cloturesHoraires';
 import { calculerUnmitigatedVolumeProfile } from './unmitigatedVolumeProfile';
 import { calculerWyckoffPointAndFigure } from './wyckoffPointFigure';
 import { calculerZigZag } from './zigzag';
@@ -45,7 +47,7 @@ import { calculerZigZag } from './zigzag';
 const CLE_STORAGE_INDICATEURS = 'tradelog_indicator_scripts_v2';
 const CLE_STORAGE_VERSION_INDICATEURS = 'tradelog_indicators_catalogue_version';
 const CLE_STORAGE_INDICATEURS_SUPPRIMES = 'tradelog_indicators_deleted_ids';
-const VERSION_CATALOGUE_INDICATEURS = '3.56.0';
+const VERSION_CATALOGUE_INDICATEURS = '3.60.0';
 
 /**
  * 5 indicateurs officiels et modulaires pré-installés par défaut.
@@ -7590,6 +7592,226 @@ return {
     };
   }
 };`
+  },
+  {
+    id: 'script-clotures-horaires-00-16-20',
+    nom: '🕒 Clôtures Horaires (00h / 16h / 20h)',
+    description: 'Met en évidence sur le graphique toutes les bougies qui se clôturent exactement à 00h00 (Violet), 16h00 (Cyan) ou 20h00 (Ambre), sur M1 à H4 avec réglage du décalage UTC.',
+    auteur: 'TradeLog Quant',
+    version: '1.0.0',
+    type: 'overlay',
+    actif: true,
+    visibleSurGraphique: false,
+    collecteActive: false,
+    parametres: {
+      activer00h: true,
+      activer16h: true,
+      activer20h: true,
+      decalageUtcHeures: 0,
+      afficherColonneVerticale: true,
+      afficherEncadrementBougie: true,
+      afficherBadgeHeure: true,
+    },
+    definitionsVariables: [
+      {
+        cle: 'activer00h',
+        label: 'Marquer clôture 00h (Violet)',
+        description: 'Met en évidence la bougie qui clôture à minuit (00h00)',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Heures de Clôture',
+      },
+      {
+        cle: 'activer16h',
+        label: 'Marquer clôture 16h (Cyan)',
+        description: 'Met en évidence la bougie qui clôture à 16h00',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Heures de Clôture',
+      },
+      {
+        cle: 'activer20h',
+        label: 'Marquer clôture 20h (Ambre)',
+        description: 'Met en évidence la bougie qui clôture à 20h00',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Heures de Clôture',
+      },
+      {
+        cle: 'decalageUtcHeures',
+        label: 'Décalage horaire vs UTC (heures)',
+        description: '0 = UTC (par défaut), +1 = Paris hiver (CET), +2 = Paris été (CEST), -4/-5 = New York',
+        type: 'number',
+        valeurParDefaut: 0,
+        min: -12,
+        max: 14,
+        step: 1,
+        groupe: 'Fuseau Horaire',
+      },
+      {
+        cle: 'afficherColonneVerticale',
+        label: 'Afficher la colonne verticale',
+        description: 'Surligne toute la hauteur du graphique sur la bougie ciblée',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Affichage Graphique',
+      },
+      {
+        cle: 'afficherEncadrementBougie',
+        label: 'Encadrer la bougie (High/Low)',
+        description: 'Entoure la bougie exacte d’un cadre coloré',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Affichage Graphique',
+      },
+      {
+        cle: 'afficherBadgeHeure',
+        label: 'Afficher la pilule horaire (00h / 16h / 20h)',
+        description: 'Affiche l’heure de clôture juste au-dessus de la mèche haute',
+        type: 'boolean',
+        valeurParDefaut: true,
+        groupe: 'Affichage Graphique',
+      },
+    ],
+    creeLe: '2026-12-21T20:45:00.000Z',
+    misAJourLe: '2026-12-21T20:45:00.000Z',
+    code: `return {
+  calculer: function(contexte) {
+    const { bougies, parametres, timeframe } = contexte;
+    if (!bougies || bougies.length === 0) return { donnees: {}, primitives: {} };
+
+    return calculerCloturesHoraires(bougies, {
+      ...(parametres || {}),
+      chartTimeframe: timeframe,
+    });
+  }
+};`
+  },
+  {
+    id: 'script-bot4-autoroute-overmitigee',
+    nom: '🛣️ Bot 4 — Autoroute Overmitigée v1.2 (V0 / V6 / V9 / V10–V12)',
+    description: 'Bot itératif : compare V0 (baseline), V9 (H4), V6 (H1), V10 (Propulsion 🚀 → Frein 🧊), V11 (Entonnoir 🔻 → 🧊) et V12 (Sur-couche OM ≥8t + 🚀 → 🧊).',
+    auteur: 'TradeLog Quant',
+    version: '1.2.0',
+    type: 'overlay',
+    actif: true,
+    visibleSurGraphique: false,
+    collecteActive: false,
+    parametres: {
+      modeZoneDepart: 'V9_FILTRE_5B',
+      timeframeTravail: 'H4',
+      nbBougiesLigneDepart: 3,
+      fenetreOvermitigation: 70,
+      seuilTouchesMedDevant: 10,
+      ratioMinDevantDerriere: 1.2,
+      rrMinimum: 2.0,
+      seuilBreakEvenR: 0,
+      bougiesTimeStop: 0,
+      filtrerClotures00_16_20: false,
+      spreadFraisPips: 1.0,
+      commissionPips: 0.0,
+      afficherCouloirOM: true,
+      afficherLigneDepart: true,
+      afficherZonesPositions: true,
+      afficherBandeauStats: true,
+    },
+    definitionsVariables: [
+      {
+        cle: 'modeZoneDepart',
+        label: 'Version Zone de Départ (V0 / V6 / V9 / V10–V12)',
+        description: 'V9 (H4), V6 (H1), V10 (Propulsion → Frein), V11 (Entonnoir), V12 (Sur-couche + Propulsion)',
+        type: 'select',
+        valeurParDefaut: 'V9_FILTRE_5B',
+        options: [
+          { label: 'V9 — H4 Filtre 5b + Doji + SL 5b (Recommandé H4)', value: 'V9_FILTRE_5B' },
+          { label: 'V6 — H1 Sprint hors Boîte 5b (Recommandé H1)', value: 'V6_BOITE_5B' },
+          { label: 'V10 — Propulsion sens trade 🚀 → Freinage 🧊', value: 'V10_PROPULSION_FREIN' },
+          { label: 'V11 — Entonnoir / Décélération 🔻 → 🧊', value: 'V11_ENTONNOIR' },
+          { label: 'V12 — Sur-couche OM (≥8t) + Propulsion 🚀 → 🧊', value: 'V12_SURCOUCHE_PROPULSION' },
+          { label: 'V0 — Baseline v1.0 (Ligne de Départ 3b)', value: 'V0_BASELINE' },
+        ],
+        groupe: 'Version Zone de Départ',
+      },
+      {
+        cle: 'timeframeTravail',
+        label: 'Unité de travail du Bot',
+        type: 'select',
+        valeurParDefaut: 'H4',
+        options: [
+          { label: 'H4 (Swing)', value: 'H4' },
+          { label: 'H1 (Intraday rapide)', value: 'H1' },
+        ],
+        groupe: 'Structure',
+      },
+      {
+        cle: 'seuilTouchesMedDevant',
+        label: 'Densité OM médiane min (touches)',
+        description: 'Preuve sur tes trades : >= 10 touches = 1,8× plus rapide et 78 % du profit',
+        type: 'number',
+        valeurParDefaut: 10,
+        min: 3,
+        max: 25,
+        step: 1,
+        groupe: 'Autoroute Overmitigée',
+      },
+      {
+        cle: 'ratioMinDevantDerriere',
+        label: 'Ratio minimal Devant / Derrière',
+        type: 'number',
+        valeurParDefaut: 1.2,
+        min: 0.5,
+        max: 4.0,
+        step: 0.1,
+        groupe: 'Autoroute Overmitigée',
+      },
+      {
+        cle: 'seuilBreakEvenR',
+        label: 'Break-Even patient (en R, 0 = OFF)',
+        type: 'number',
+        valeurParDefaut: 0,
+        min: 0,
+        max: 4.0,
+        step: 0.25,
+        groupe: 'Gestion Pendant Guerre',
+      },
+      {
+        cle: 'bougiesTimeStop',
+        label: 'Time-Stop si <= 0R (bougies UT, 0 = OFF)',
+        type: 'number',
+        valeurParDefaut: 0,
+        min: 0,
+        max: 24,
+        step: 1,
+        groupe: 'Gestion Pendant Guerre',
+      },
+      {
+        cle: 'filtrerClotures00_16_20',
+        label: 'Filtrer clôtures 00h / 16h / 20h UTC',
+        type: 'boolean',
+        valeurParDefaut: false,
+        groupe: 'Filtre Horaire',
+      },
+    ],
+    creeLe: '2026-12-23T03:45:00.000Z',
+    misAJourLe: '2026-12-23T03:45:00.000Z',
+    code: `return {
+  calculer: function(contexte) {
+    const { bougies, parametres, donneesM1, timeframe, paire } = contexte;
+    if (!bougies || bougies.length < 30) return { donnees: {}, primitives: {} };
+
+    const res = calculerBot4AutorouteOvermitigee(bougies, {
+      ...(parametres || {}),
+      paireSymbole: paire,
+      chartTimeframe: timeframe,
+      donneesM1Optionnelles: donneesM1,
+    });
+    return {
+      donnees: res,
+      primitives: res.primitives,
+      typeSpecial: 'bot4-autoroute-overmitigee',
+    };
+  }
+};`
   }
 ];
 
@@ -7734,6 +7956,10 @@ export function convertirScriptTypeScriptEnJavaScript(codeTS: string): string {
       js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerBot2PortefeuillePrix(contexte.bougies, { ...contexte.parametres, chartTimeframe: contexte.timeframe, paireSymbole: contexte.paire });\n  }\n};\n`;
     } else if (js.includes('calculerMiniBosSweepChoch')) {
       js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerMiniBosSweepChoch(contexte.bougies, { ...contexte.parametres, donneesM1: contexte.donneesM1, chartTimeframe: contexte.timeframe });\n  }\n};\n`;
+    } else if (js.includes('calculerCloturesHoraires')) {
+      js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerCloturesHoraires(contexte.bougies, { ...contexte.parametres, chartTimeframe: contexte.timeframe });\n  }\n};\n`;
+    } else if (js.includes('calculerBot4AutorouteOvermitigee')) {
+      js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerBot4AutorouteOvermitigee(contexte.bougies, { ...contexte.parametres, chartTimeframe: contexte.timeframe, paireSymbole: contexte.paire, donneesM1Optionnelles: contexte.donneesM1 });\n  }\n};\n`;
     } else if (js.includes('calculerShvedBrokenSRMTF')) {
       js += `\n\n// Enveloppe automatique générée pour le sandbox\nreturn {\n  calculer: function(contexte) {\n    return calculerShvedBrokenSRMTF(contexte.bougies, { ...contexte.parametres, donneesM1: contexte.donneesM1, chartTimeframe: contexte.timeframe });\n  }\n};\n`;
     } else if (js.includes('calculerLiquidationSweepCombo')) {
@@ -8170,6 +8396,8 @@ function recupererConstructeurScript(codeScript: string): Function {
       'calculerBot2PortefeuillePrix',
       'calculerBot3LigneDepartUop',
       'calculerMiniBosSweepChoch',
+      'calculerCloturesHoraires',
+      'calculerBot4AutorouteOvermitigee',
       codeScript
     );
     cacheFonctionsScripts.set(codeScript, fn);
@@ -8232,7 +8460,9 @@ export function evaluerIndicateurScript(
       calculerBot1MacroFractal,
       calculerBot2PortefeuillePrix,
       calculerBot3LigneDepartUop,
-      calculerMiniBosSweepChoch
+      calculerMiniBosSweepChoch,
+      calculerCloturesHoraires,
+      calculerBot4AutorouteOvermitigee
     );
 
     // 2️⃣ Si le script expose une méthode calculer()

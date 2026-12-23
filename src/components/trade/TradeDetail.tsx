@@ -227,14 +227,14 @@ export function TradeDetail() {
             {(classificationBot.statutTri !== 'a_trier' || nbZonesAnnotees > 0) && (
               <span
                 className={cn(
-                  'hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-bold',
+                  'inline-flex items-center gap-1 px-1.5 sm:px-2 py-0.5 rounded border text-[10px] sm:text-[11px] font-bold whitespace-nowrap',
                   LABELS_STATUT_TRI[classificationBot.statutTri].classeBadge
                 )}
                 title={classificationBot.noteTri || 'Statut de tri pour le calibrage du robot'}
               >
-                {LABELS_STATUT_TRI[classificationBot.statutTri].icone}{' '}
-                {LABELS_STATUT_TRI[classificationBot.statutTri].court}
-                {nbZonesAnnotees > 0 && ` (${nbZonesAnnotees}z)`}
+                <span>{LABELS_STATUT_TRI[classificationBot.statutTri].icone}</span>
+                <span className="hidden sm:inline">{LABELS_STATUT_TRI[classificationBot.statutTri].court}</span>
+                {nbZonesAnnotees > 0 && <span>({nbZonesAnnotees}z)</span>}
               </span>
             )}
 
@@ -271,7 +271,7 @@ export function TradeDetail() {
                     title="Ouvrir directement l'Atelier de Tri & Annotation sur la bougie d'entrée de ce trade"
                     className="px-2.5 py-1.5 bg-amber-500/20 border border-amber-500/50 text-amber-300 rounded-md text-[12px] font-semibold hover:bg-amber-500 hover:text-slate-950 transition-all flex items-center gap-1 shadow-sm"
                   >
-                    🏷️ <span className="hidden sm:inline">Trier / Annoter</span>
+                    🏷️ <span>Trier</span><span className="hidden sm:inline"> / Annoter</span>
                   </button>
                   <button
                     onClick={() => {

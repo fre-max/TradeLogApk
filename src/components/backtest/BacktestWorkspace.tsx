@@ -19,6 +19,10 @@ import { calculerProtectedSwings } from '@/lib/indicators/protectedSwings';
 import { calculerZigZag } from '@/lib/indicators/zigzag';
 import { calculerUnmitigatedVolumeProfile } from '@/lib/indicators/unmitigatedVolumeProfile';
 import { recupererIndicateursStockes, evaluerIndicateurScript } from '@/lib/indicators/indicatorEngine';
+import {
+  extrairePointsNavigationIndicateur,
+  trouverProchainPointNavigation,
+} from '@/lib/indicators/navigationTradesIndicateur';
 import { sauvegarderEchantillon, recupererTousLesEchantillons } from '@/lib/datasetStorage';
 import type { EchantillonIA, BougieOHLCCompacte, ClasseSetupIA } from '@/types/dataset';
 import { useUIStore } from '@/store';
@@ -333,6 +337,12 @@ export function BacktestWorkspace() {
   const [statutTriCourant, setStatutTriCourant] = useState<StatutTriBot>('a_trier');
   const [qualiteSetupCourante, setQualiteSetupCourante] = useState<QualiteSetupTri | ''>('');
   const [noteTriCourante, setNoteTriCourante] = useState('');
+  // États ergonomiques dédiés à l'interface mobile & plein écran (tiroirs + réduction dock)
+  const [tiroirMobileFileOuvert, setTiroirMobileFileOuvert] = useState(false);
+  const [tiroirMobileNoteTriOuvert, setTiroirMobileNoteTriOuvert] = useState(false);
+  const [dockAnnotationMobileReduit, setDockAnnotationMobileReduit] = useState(false);
+  // Source sélectionnée pour les boutons ◀ / ▶ du dock Replay ('DB_MANUEL' ou ID d'un indicateur attaché)
+  const [sourceNavigationTrade, setSourceNavigationTrade] = useState<string>('DB_MANUEL');
 
   // Charge le nombre d'échantillons déjà présents dans le dataset local
   useEffect(() => {
@@ -548,11 +558,13 @@ export function BacktestWorkspace() {
   // Hauteur du graphique optimisée :
   // - En plein écran TOTAL : prend 100% de la hauteur de l'écran (aucune barre parasite)
   // - Hors plein écran : s'adapte exactement à la hauteur restante sous les barres d'en-tête
-  //   pour que le dock flottant de Replay en bas à droite reste toujours 100% visible à l'écran
+  //   (en mode Annotation mobile, on libère le maximum d'espace pour le graphique)
   const hauteurGraphique = estPleinEcran
     ? hauteurFenetre
     : estMobile
-      ? Math.max(320, hauteurFenetre - 185)
+      ? modeAnnotation
+        ? Math.max(300, hauteurFenetre - (dockAnnotationMobileReduit ? 185 : 220))
+        : Math.max(320, hauteurFenetre - 185)
       : Math.max(380, hauteurFenetre - 145);
 
   // Classes CSS calculées selon le thème courant
@@ -573,7 +585,6 @@ export function BacktestWorkspace() {
     chargerDonnees,
     avancerBougie,
     reculerBougie,
-    revenirDebut,
     setEstEnLecture,
     setVitesseLecture,
     ouvrirPosition,
@@ -853,7 +864,6 @@ export function BacktestWorkspace() {
   const openNewTradeWithPrefill = useUIStore((s) => s.openNewTradeWithPrefill);
   const isNewTradeOpen = useUIStore((s) => s.isNewTradeOpen);
   const addToast = useUIStore((s) => s.addToast);
-  const tradeActifReplay = useLaboratoireStore((s) => s.contexteTradeActif);
 
   // Chargement automatique au premier montage OU si les données M1 ont été perdues après navigation
   // Si donneesCompletes ou donneesM1Chargees est vide, on recharge depuis IndexedDB ou le Cloud
@@ -1154,8 +1164,11 @@ export function BacktestWorkspace() {
       const idxPositionne = Math.max(15, idxTrouve - reculBougiesAvant);
       setEstEnLecture(false);
       couperReplayAIndex(idxPositionne);
+      // Double filet de sécurité (raf + léger délai) pour les sauts courts (<= 2 bougies)
+      // ou après un recalcul d'indicateurs lourd : BacktestChart recadre aussi en synchrone.
       if (chartRef.current) {
-        setTimeout(() => chartRef.current?.cadrerSurIndex(idxPositionne, 90), 60);
+        requestAnimationFrame(() => chartRef.current?.cadrerSurIndex(idxPositionne));
+        setTimeout(() => chartRef.current?.cadrerSurIndex(idxPositionne), 120);
       }
       if (messageToast) {
         addToast(messageToast, 'info');
@@ -1163,6 +1176,137 @@ export function BacktestWorkspace() {
     },
     [donneesCompletes, couperReplayAIndex, setEstEnLecture, addToast]
   );
+
+  // Indicateurs actuellement attachés (visibles) sur le graphique
+  const indicateursAttaches = useMemo(
+    () => scriptsIndicateurs.filter((s) => s.visibleSurGraphique),
+    [scriptsIndicateurs]
+  );
+
+  // Si l'indicateur sélectionné est masqué, on retombe automatiquement sur les trades DB
+  const sourceNavigationEffective = useMemo(() => {
+    if (sourceNavigationTrade === 'DB_MANUEL') return 'DB_MANUEL';
+    const existeEncore = indicateursAttaches.some((s) => s.id === sourceNavigationTrade);
+    return existeEncore ? sourceNavigationTrade : 'DB_MANUEL';
+  }, [sourceNavigationTrade, indicateursAttaches]);
+
+  const scriptNavigationActif = useMemo(
+    () => indicateursAttaches.find((s) => s.id === sourceNavigationEffective) || null,
+    [indicateursAttaches, sourceNavigationEffective]
+  );
+
+  // Évalue l'indicateur sélectionné sur l'historique complet chargé afin de repérer
+  // les trades/signaux passés ET futurs. Zéro coût CPU quand 'DB_MANUEL' est sélectionné.
+  const pointsNavigationIndicateur = useMemo(() => {
+    if (!scriptNavigationActif || donneesCompletes.length === 0) return [];
+
+    const paireActive = actif !== 'Aucun actif' && actif ? actif : paireCloud;
+    const resultatsPrecedents: Array<{
+      script: typeof scriptNavigationActif;
+      resultat: NonNullable<ReturnType<typeof evaluerIndicateurScript>>;
+    }> = [];
+    let resultatCible: ReturnType<typeof evaluerIndicateurScript> = null;
+
+    for (const script of indicateursAttaches) {
+      const res = evaluerIndicateurScript(script.code, {
+        bougies: donneesCompletes,
+        timeframe,
+        paire: paireActive,
+        donneesM1: donneesM1Chargees.length > 0 ? donneesM1Chargees : undefined,
+        scriptsActifs: indicateursAttaches,
+        resultatsPrecedents,
+        parametres: script.parametres || {},
+      });
+
+      if (script.id === scriptNavigationActif.id) {
+        resultatCible = res;
+        break;
+      }
+
+      if (res) {
+        resultatsPrecedents.push({ script, resultat: res });
+      }
+    }
+
+    return extrairePointsNavigationIndicateur(resultatCible, donneesCompletes);
+  }, [
+    scriptNavigationActif,
+    indicateursAttaches,
+    donneesCompletes,
+    donneesM1Chargees,
+    timeframe,
+    actif,
+    paireCloud,
+  ]);
+
+  // Permet de sauter au trade/signal précédent ou suivant depuis le dock flottant Replay
+  // selon la source choisie : trades manuels DB ou indicateur attaché au graphique.
+  const naviguerVersTradeFile = async (direction: 'precedent' | 'suivant') => {
+    // 1️⃣ Mode DB manuelle : utilise la file filtrée si l'Atelier Tri & Zones est actif
+    if (sourceNavigationEffective === 'DB_MANUEL' || !scriptNavigationActif) {
+      let liste = modeAnnotation && fileTradesAnnotation.length > 0
+        ? fileTradesAnnotation
+        : tradesBacktestables;
+
+      if (liste.length === 0 && !synchroTradesEnCours) {
+        const synchronises = await handleSynchroniserTradesAnnotation(true);
+        liste = synchronises
+          .filter((t) => normaliserTempsAnnotationEnSecondes(extraireContexteReplay(t)?.timestamp) > 0)
+          .sort((a, b) => new Date(b.created_at).getTime() - new Date(a.created_at).getTime());
+      }
+
+      if (liste.length === 0) {
+        addToast('Aucun trade enregistré à parcourir.', 'info');
+        return;
+      }
+
+      const indexActuel = tradeEnCoursAnnotationId
+        ? liste.findIndex((t) => t.id === tradeEnCoursAnnotationId)
+        : -1;
+
+      let nouvelIndex = 0;
+      if (direction === 'precedent') {
+        nouvelIndex = indexActuel > 0 ? indexActuel - 1 : liste.length - 1;
+      } else {
+        nouvelIndex = indexActuel >= 0 && indexActuel + 1 < liste.length ? indexActuel + 1 : 0;
+      }
+
+      setEstEnLecture(false);
+      await chargerTradePourAnnotation(liste[nouvelIndex]);
+      return;
+    }
+
+    // 2️⃣ Mode indicateur attaché : saute vers le prochain ou précédent trade/signal détecté
+    if (donneesCompletes.length === 0) {
+      addToast('Charge d’abord des bougies pour parcourir cet indicateur.', 'info');
+      return;
+    }
+
+    if (pointsNavigationIndicateur.length === 0) {
+      addToast(
+        `Aucun trade ou signal détecté par "${scriptNavigationActif.nom}" sur cet historique.`,
+        'info'
+      );
+      return;
+    }
+
+    const tempsCourantSec = normaliserTempsAnnotationEnSecondes(
+      donneesCompletes[indexCourant]?.time
+    );
+    const trouve = trouverProchainPointNavigation(
+      pointsNavigationIndicateur,
+      tempsCourantSec,
+      direction
+    );
+    if (!trouve) return;
+
+    // Recul à 0 bougie pour afficher immédiatement la bougie d'entrée / signal en mode Replay
+    sauterVersTimestampReplay(
+      trouve.point.tempsSec * 1000,
+      0,
+      `📈 ${scriptNavigationActif.nom} (${trouve.index + 1}/${pointsNavigationIndicateur.length}) — ${trouve.point.label}`
+    );
+  };
 
   // ─── Boucle de lecture du Replay Anti-Freeze (setTimeout auto-cadencé) ──────
   // Contrairement à setInterval qui empile les exécutions quand une frame dépasse le délai,
@@ -2792,9 +2936,9 @@ export function BacktestWorkspace() {
       )}
 
       {/* ═══════════════════════════════════════════════════════════════════════ */}
-      {/* BANDEAU ATELIER DE TRI & ANNOTATION VÉRITÉ TERRAIN */}
+      {/* BANDEAU ATELIER DE TRI & ANNOTATION — VERSION DESKTOP (3 lignes)         */}
       {/* ═══════════════════════════════════════════════════════════════════════ */}
-      {!estPleinEcran && modeAnnotation && (
+      {!estPleinEcran && !estMobile && modeAnnotation && (
         <div className="px-3 sm:px-4 py-2 bg-amber-950/30 border-b border-amber-500/30 flex-shrink-0 space-y-2 text-xs">
           {/* Ligne 1 : Les 6 outils anatomiques + puces des tracés posés + note inline + Export JSON */}
           <div className="flex items-center justify-between gap-2 overflow-x-auto">
@@ -3098,13 +3242,124 @@ export function BacktestWorkspace() {
         </div>
       )}
 
+      {/* ═══════════════════════════════════════════════════════════════════════ */}
+      {/* BARRE HAUTE COMPACTE MOBILE (1 seule ligne ~40px, zéro écrasement)      */}
+      {/* ═══════════════════════════════════════════════════════════════════════ */}
+      {!estPleinEcran && estMobile && modeAnnotation && (
+        <div className="px-2 py-1.5 bg-amber-950/40 border-b border-amber-500/35 flex items-center gap-1.5 flex-shrink-0 text-xs">
+          <button
+            type="button"
+            disabled={fileTradesAnnotation.length === 0}
+            onClick={() => {
+              const idx = indexTradeFileActuel > 0 ? indexTradeFileActuel - 1 : fileTradesAnnotation.length - 1;
+              if (fileTradesAnnotation[idx]) chargerTradePourAnnotation(fileTradesAnnotation[idx]);
+            }}
+            className="w-8 h-8 flex items-center justify-center rounded-lg bg-[#1e222d] border border-[#2a2e39] text-[#d1d4dc] disabled:opacity-40 shrink-0"
+            title="Trade précédent"
+          >
+            ◀
+          </button>
+
+          {/* Sélecteur central ouvrant la feuille mobile de la file complète */}
+          <button
+            type="button"
+            onClick={() => setTiroirMobileFileOuvert(true)}
+            className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-[#131722] border border-amber-500/40 text-slate-100 flex items-center justify-between gap-1.5 text-[11px] font-bold"
+            title="Ouvrir la liste et les filtres de trades"
+          >
+            {tradeActifPourAnnotation ? (
+              <>
+                <span className="truncate flex items-center gap-1">
+                  <span>{LABELS_STATUT_TRI[statutTriCourant].icone}</span>
+                  <span>{extraireContexteReplay(tradeActifPourAnnotation)?.pair || tradeActifPourAnnotation.pair}</span>
+                  <span className={tradeActifPourAnnotation.direction === 'long' ? 'text-emerald-400' : 'text-rose-400'}>
+                    {tradeActifPourAnnotation.direction === 'long' ? '↑' : '↓'}
+                  </span>
+                  <span className="text-[10px] font-normal text-slate-400">
+                    {(tradeActifPourAnnotation.result || '').toUpperCase()}
+                  </span>
+                </span>
+                <span className="text-[10px] text-amber-300 font-mono shrink-0">
+                  {indexTradeFileActuel >= 0 ? `${indexTradeFileActuel + 1}/${fileTradesAnnotation.length}` : ''} ▾
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="truncate text-amber-200">
+                  📋 Choisir un trade ({fileTradesAnnotation.length})
+                </span>
+                <span className="text-amber-300 shrink-0">▾</span>
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            disabled={fileTradesAnnotation.length === 0}
+            onClick={() => {
+              if (!tradeActifPourAnnotation && fileTradesAnnotation[0]) {
+                chargerTradePourAnnotation(fileTradesAnnotation[0]);
+              } else {
+                const idx =
+                  indexTradeFileActuel >= 0 && indexTradeFileActuel + 1 < fileTradesAnnotation.length
+                    ? indexTradeFileActuel + 1
+                    : 0;
+                if (fileTradesAnnotation[idx]) chargerTradePourAnnotation(fileTradesAnnotation[idx]);
+              }
+            }}
+            className="w-8 h-8 flex items-center justify-center rounded-lg bg-[#1e222d] border border-[#2a2e39] text-[#d1d4dc] disabled:opacity-40 shrink-0"
+            title="Trade suivant"
+          >
+            ▶
+          </button>
+
+          {tradeActifPourAnnotation && (
+            <button
+              type="button"
+              onClick={() => chargerTradePourAnnotation(tradeActifPourAnnotation)}
+              className="w-8 h-8 flex items-center justify-center rounded-lg bg-sky-900/60 border border-sky-500/40 text-sky-200 shrink-0"
+              title="Aller à l'entrée du trade"
+            >
+              🎯
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setTiroirMobileNoteTriOuvert(true)}
+            className={`relative w-8 h-8 flex items-center justify-center rounded-lg border shrink-0 ${
+              noteTriCourante.trim() || qualiteSetupCourante || annotationsManuelles.length > 0
+                ? 'bg-amber-500/25 border-amber-400 text-amber-200'
+                : 'bg-[#1e222d] border-[#2a2e39] text-slate-300'
+            }`}
+            title="Qualité, note de tri et liste des zones"
+          >
+            📝
+            {annotationsManuelles.length > 0 && (
+              <span className="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-0.5 rounded-full bg-amber-500 text-slate-950 text-[9px] font-black flex items-center justify-center">
+                {annotationsManuelles.length}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={basculerPleinEcran}
+            className="w-8 h-8 flex items-center justify-center rounded-lg bg-accent/20 border border-accent/40 text-accent shrink-0 font-bold"
+            title="Passer en Plein Écran tactile"
+          >
+            ⛶
+          </button>
+        </div>
+      )}
+
       {/* ══════════════════════════════════════════════════════════ */}
       {/* CORPS PRINCIPAL : Toolbar Gauche + Graphique + Panel Droit */}
       {/* ══════════════════════════════════════════════════════════ */}
       <div className="flex flex-col md:flex-row flex-1 min-h-0 overflow-hidden relative">
 
-        {/* ─── BARRE D'OUTILS DE TRACAGE — Masquée en Plein Écran Total ─── */}
-        {!estPleinEcran && (
+        {/* ─── BARRE D'OUTILS DE TRACAGE — Masquée en Plein Écran Total et sur Mobile en mode Tri & Zones déployé ─── */}
+        {!estPleinEcran && !(estMobile && modeAnnotation && !dockAnnotationMobileReduit) && (
           <div className={`w-full md:w-14 h-10 md:h-auto flex flex-row md:flex-col items-center p-1 md:pt-2 gap-1 md:gap-0.5 border-b md:border-b-0 md:border-r flex-shrink-0 overflow-x-auto md:overflow-y-auto scrollbar-none ${C.bgSidebar}`}>
             {OUTILS_TRACAGE.map((groupe) => (
               <React.Fragment key={groupe.group}>
@@ -3192,8 +3447,8 @@ export function BacktestWorkspace() {
             </div>
           )}
 
-          {/* En mode normal : DOCK FLOATING DE REPLAY EN BAS À DROITE */}
-          {!estPleinEcran && (
+          {/* En mode normal : DOCK FLOATING DE REPLAY EN BAS À DROITE (masqué sur mobile si le Dock Tri & Zones est déployé) */}
+          {!estPleinEcran && !(estMobile && modeAnnotation && !dockAnnotationMobileReduit) && (
             <div
               style={
                 hasDraggedReplay
@@ -3218,26 +3473,11 @@ export function BacktestWorkspace() {
                 ⋮⋮
               </div>
 
-              {/* 🎯 Badge Trade Rejoué Lié à la Sonde */}
-              {tradeActifReplay && (
-                <div
-                  onClick={() => setOutilActif(outilActif === 'setup-probe' ? null : 'setup-probe')}
-                  className="cursor-pointer hidden sm:flex items-center gap-1.5 px-2 py-1 bg-amber-500/15 border border-amber-500/30 rounded-lg text-[11px] font-bold text-amber-300 hover:bg-amber-500/25 transition-colors"
-                  title="Trade rejoué actif : Cliquez pour sonder sa bougie de sweep avec 🎯"
-                >
-                  <span>🎯</span>
-                  <span className="truncate max-w-[110px]">{tradeActifReplay.titre || tradeActifReplay.pair}</span>
-                  <span className="bg-amber-500 text-black px-1 rounded text-[10px] font-black">
-                    {tradeActifReplay.noteQualite || 'A+'}
-                  </span>
-                </div>
-              )}
-
               {/* Mode Replay / Découpe ✂️ (Repartir dans le passé sur une bougie choisie) */}
               <button
                 onClick={() => setOutilActif(outilActif === 'replay-cut' ? null : 'replay-cut')}
                 title="Mode Replay (✂️) — Cliquer sur une bougie passée pour débuter le backtesting"
-                className={`px-2 h-8 flex items-center justify-center gap-1 rounded-lg text-xs font-bold transition-colors flex-shrink-0 ${
+                className={`px-2.5 h-8 flex items-center justify-center gap-1 rounded-lg text-xs font-bold transition-colors flex-shrink-0 cursor-pointer ${
                   outilActif === 'replay-cut'
                     ? 'bg-amber-500 text-white shadow-md'
                     : 'bg-amber-500/15 text-amber-500 hover:bg-amber-500/25 border border-amber-500/30'
@@ -3247,56 +3487,13 @@ export function BacktestWorkspace() {
                 <span className="text-[11px]">Replay</span>
               </button>
 
-              {/* 🎯 Outil Sondeur de Setup */}
-              <button
-                onClick={() => setOutilActif(outilActif === 'setup-probe' ? null : 'setup-probe')}
-                title="Sonder Setup Wyckoff / Liquidation — 1 clic sur la bougie du Sweep"
-                className={`w-8 h-8 flex items-center justify-center rounded-lg text-sm transition-colors flex-shrink-0 ${
-                  outilActif === 'setup-probe' ? 'bg-pink-600 text-white shadow' : C.btnBase
-                }`}
-              >
-                🎯
-              </button>
-
-              {/* 🔍 Outil Diagnostic Setup (SMC & Sandbox) */}
-              <button
-                onClick={() => setOutilActif(outilActif === 'inspect-setup' ? null : 'inspect-setup')}
-                title="Diagnostic Setup (SMC & Sandbox) 🔍 — Affiche et inspecte les S/R analysés, les scores et la sélection"
-                className={`w-8 h-8 flex items-center justify-center rounded-lg text-sm transition-colors flex-shrink-0 ${
-                  outilActif === 'inspect-setup' ? 'bg-cyan-600 text-white shadow ring-2 ring-cyan-400/50' : C.btnBase
-                }`}
-              >
-                🔍
-              </button>
-
-              {/* 🧪 Outil Banque de Setups & Synthèse */}
-              <button
-                onClick={() => useLaboratoireStore.getState().ouvrirBanque()}
-                title="Banque de Setups & Rétro-Ingénierie Statistique"
-                className={`w-8 h-8 flex items-center justify-center rounded-lg text-sm transition-colors flex-shrink-0 ${C.btnBase}`}
-              >
-                🧪
-              </button>
-
               <div className={`w-px h-5 flex-shrink-0 ${C.separator}`} />
 
-              {/* ⏮ Retour au début dans le passé */}
-              <button
-                onClick={() => {
-                  setEstEnLecture(false);
-                  revenirDebut();
-                }}
-                title="Repartir au début dans le passé (⏮)"
-                className={`w-8 h-8 flex items-center justify-center rounded-lg text-sm transition-colors flex-shrink-0 ${C.btnBase}`}
-              >
-                ⏮
-              </button>
-
-              {/* ⏪ Reculer/Bougie précédente */}
+              {/* ⏪ Derrière / Bougie précédente */}
               <button
                 onClick={() => reculerBougie()}
-                title="Bougie précédente"
-                className={`w-8 h-8 flex items-center justify-center rounded-lg text-sm transition-colors flex-shrink-0 ${C.btnBase}`}
+                title="Bougie précédente (←)"
+                className={`w-8 h-8 flex items-center justify-center rounded-lg text-sm transition-colors flex-shrink-0 cursor-pointer ${C.btnBase}`}
               >
                 ⏪
               </button>
@@ -3305,23 +3502,77 @@ export function BacktestWorkspace() {
               <button
                 onClick={() => setEstEnLecture(!estEnLecture)}
                 title={estEnLecture ? 'Pause (Espace)' : 'Lecture (Espace)'}
-                className={`w-9 h-8 flex items-center justify-center rounded-lg text-sm font-bold transition-all flex-shrink-0 ${
+                className={`w-9 h-8 flex items-center justify-center rounded-lg text-sm font-bold transition-all flex-shrink-0 cursor-pointer ${
                   estEnLecture ? 'bg-[#ff9800] text-white hover:bg-[#f57c00]' : 'bg-[#26a69a] text-white hover:bg-[#00897b]'
                 }`}
               >
                 {estEnLecture ? '⏸' : '▶'}
               </button>
 
-              {/* ⏩ Avancer / Bougie suivante */}
+              {/* ⏩ Suivant / Bougie suivante */}
               <button
                 onClick={() => {
                   setEstEnLecture(false);
                   avancerBougie();
                 }}
                 title="Bougie suivante (→)"
-                className={`w-8 h-8 flex items-center justify-center rounded-lg text-sm transition-colors flex-shrink-0 ${C.btnBase}`}
+                className={`w-8 h-8 flex items-center justify-center rounded-lg text-sm transition-colors flex-shrink-0 cursor-pointer ${C.btnBase}`}
               >
                 ⏩
+              </button>
+
+              <div className={`w-px h-5 flex-shrink-0 ${C.separator}`} />
+
+              {/* ◀ Trade / signal précédent */}
+              <button
+                type="button"
+                onClick={() => naviguerVersTradeFile('precedent')}
+                disabled={sourceNavigationEffective === 'DB_MANUEL' && synchroTradesEnCours}
+                title={
+                  scriptNavigationActif
+                    ? `Précédent : ${scriptNavigationActif.nom} (${pointsNavigationIndicateur.length})`
+                    : 'Aller au trade DB précédent'
+                }
+                className={`w-8 h-8 flex items-center justify-center rounded-lg text-[11px] font-semibold transition-colors flex-shrink-0 disabled:opacity-50 cursor-pointer ${C.btnBase}`}
+              >
+                ◀
+              </button>
+
+              {/* Sélecteur de source : trades manuels DB ou indicateur attaché */}
+              <select
+                value={sourceNavigationEffective}
+                onChange={(e) => setSourceNavigationTrade(e.target.value)}
+                onMouseDown={(e) => e.stopPropagation()}
+                onTouchStart={(e) => e.stopPropagation()}
+                aria-label="Source de navigation des trades"
+                title={
+                  scriptNavigationActif
+                    ? `${scriptNavigationActif.nom} (${pointsNavigationIndicateur.length} point(s))`
+                    : 'Choisir la source à parcourir (trades DB ou indicateur attaché)'
+                }
+                className={`h-8 px-1.5 rounded-lg text-[11px] font-semibold max-w-[130px] sm:max-w-[170px] truncate flex-shrink-0 cursor-pointer outline-none ${C.select}`}
+              >
+                <option value="DB_MANUEL">📚 Mes trades (DB)</option>
+                {indicateursAttaches.map((script) => (
+                  <option key={script.id} value={script.id}>
+                    📈 {script.nom}
+                  </option>
+                ))}
+              </select>
+
+              {/* Trade / signal suivant ▶ */}
+              <button
+                type="button"
+                onClick={() => naviguerVersTradeFile('suivant')}
+                disabled={sourceNavigationEffective === 'DB_MANUEL' && synchroTradesEnCours}
+                title={
+                  scriptNavigationActif
+                    ? `Suivant : ${scriptNavigationActif.nom} (${pointsNavigationIndicateur.length})`
+                    : 'Aller au trade DB suivant'
+                }
+                className={`w-8 h-8 flex items-center justify-center rounded-lg text-[11px] font-semibold transition-colors flex-shrink-0 disabled:opacity-50 cursor-pointer ${C.btnBase}`}
+              >
+                ▶
               </button>
             </div>
           )}
@@ -3365,6 +3616,27 @@ export function BacktestWorkspace() {
 
               {/* 2️⃣ HAUT-DROITE : Bouton trade + Thème + Quitter */}
               <div className="absolute top-2.5 right-2.5 z-[110] flex items-center gap-1.5 select-none">
+
+                {/* Bouton Atelier Tri & Zones directement accessible en Plein Écran */}
+                <button
+                  onClick={async () => {
+                    const nouveauMode = !modeAnnotation;
+                    setModeAnnotation(nouveauMode);
+                    setDockAnnotationMobileReduit(false);
+                    if (nouveauMode && tradesBase.length === 0) {
+                      await handleSynchroniserTradesAnnotation(true);
+                    }
+                  }}
+                  className={`flex items-center gap-1 px-2 h-7 rounded-xl backdrop-blur-md border text-xs font-bold shadow-xl transition-all active:scale-95 ${
+                    modeAnnotation
+                      ? 'bg-amber-500 text-slate-950 border-amber-300'
+                      : 'bg-[#1e222d]/85 hover:bg-[#2a2e39] text-amber-300 border-[#2a2e39]'
+                  }`}
+                  title="Activer / masquer l'Atelier de Tri & Zones"
+                >
+                  <span>🏷️</span>
+                  <span className="hidden sm:inline">Tri</span>
+                </button>
 
                 {/* Bouton Bots en mode plein écran */}
                 <button
@@ -3458,8 +3730,95 @@ export function BacktestWorkspace() {
                 </div>
               )}
 
-              {/* 3️⃣ BAS-GAUCHE : Barre horizontale d'outils de dessin (toujours visible) */}
-              {/* Les outils sont en bas pour que le pouce les atteigne facilement sur mobile */}
+              {/* Pilule flottante de navigation rapide en Plein Écran quand l'Atelier Tri & Zones est actif */}
+              {modeAnnotation && (
+                <div className="absolute top-11 left-2.5 right-2.5 z-[110] flex items-center gap-1.5 px-2 py-1 rounded-xl bg-[#131722]/90 border border-amber-500/40 backdrop-blur-md shadow-xl text-xs">
+                  <button
+                    type="button"
+                    disabled={fileTradesAnnotation.length === 0}
+                    onClick={() => {
+                      const idx = indexTradeFileActuel > 0 ? indexTradeFileActuel - 1 : fileTradesAnnotation.length - 1;
+                      if (fileTradesAnnotation[idx]) chargerTradePourAnnotation(fileTradesAnnotation[idx]);
+                    }}
+                    className="w-8 h-8 flex items-center justify-center rounded-lg bg-[#1e222d] border border-[#2a2e39] text-slate-100 disabled:opacity-40 shrink-0"
+                    title="Trade précédent"
+                  >
+                    ◀
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setTiroirMobileFileOuvert(true)}
+                    className="flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-[#1e222d] border border-amber-500/40 text-slate-100 flex items-center justify-between gap-1 text-[11px] font-bold"
+                  >
+                    {tradeActifPourAnnotation ? (
+                      <>
+                        <span className="truncate flex items-center gap-1">
+                          <span>{LABELS_STATUT_TRI[statutTriCourant].icone}</span>
+                          <span>{extraireContexteReplay(tradeActifPourAnnotation)?.pair || tradeActifPourAnnotation.pair}</span>
+                          <span className={tradeActifPourAnnotation.direction === 'long' ? 'text-emerald-400' : 'text-rose-400'}>
+                            {tradeActifPourAnnotation.direction === 'long' ? '↑' : '↓'}
+                          </span>
+                          <span className="text-[10px] font-normal text-slate-400">
+                            {(tradeActifPourAnnotation.result || '').toUpperCase()}
+                          </span>
+                        </span>
+                        <span className="text-[10px] text-amber-300 font-mono shrink-0">
+                          {indexTradeFileActuel >= 0 ? `${indexTradeFileActuel + 1}/${fileTradesAnnotation.length}` : ''} ▾
+                        </span>
+                      </>
+                    ) : (
+                      <span className="truncate text-amber-200">
+                        📋 Choisir un trade ({fileTradesAnnotation.length}) ▾
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={fileTradesAnnotation.length === 0}
+                    onClick={() => {
+                      if (!tradeActifPourAnnotation && fileTradesAnnotation[0]) {
+                        chargerTradePourAnnotation(fileTradesAnnotation[0]);
+                      } else {
+                        const idx =
+                          indexTradeFileActuel >= 0 && indexTradeFileActuel + 1 < fileTradesAnnotation.length
+                            ? indexTradeFileActuel + 1
+                            : 0;
+                        if (fileTradesAnnotation[idx]) chargerTradePourAnnotation(fileTradesAnnotation[idx]);
+                      }
+                    }}
+                    className="w-8 h-8 flex items-center justify-center rounded-lg bg-[#1e222d] border border-[#2a2e39] text-slate-100 disabled:opacity-40 shrink-0"
+                    title="Trade suivant"
+                  >
+                    ▶
+                  </button>
+                  {tradeActifPourAnnotation && (
+                    <button
+                      type="button"
+                      onClick={() => chargerTradePourAnnotation(tradeActifPourAnnotation)}
+                      className="w-8 h-8 flex items-center justify-center rounded-lg bg-sky-900/70 border border-sky-500/40 text-sky-200 shrink-0"
+                      title="Aller à l'entrée"
+                    >
+                      🎯
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setTiroirMobileNoteTriOuvert(true)}
+                    className="relative w-8 h-8 flex items-center justify-center rounded-lg bg-[#1e222d] border border-amber-500/40 text-amber-200 shrink-0"
+                    title="Note, qualité et zones posées"
+                  >
+                    📝
+                    {annotationsManuelles.length > 0 && (
+                      <span className="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-0.5 rounded-full bg-amber-500 text-slate-950 text-[9px] font-black flex items-center justify-center">
+                        {annotationsManuelles.length}
+                      </span>
+                    )}
+                  </button>
+                </div>
+              )}
+
+              {/* 3️⃣ BAS-GAUCHE : Barre horizontale d'outils de dessin (masquée si Dock Tri & Zones déployé) */}
+              {!(modeAnnotation && !dockAnnotationMobileReduit) && (
               <div className="absolute bottom-2.5 left-2.5 z-[110] flex items-center gap-0.5 p-1 rounded-2xl bg-[#1e222d]/90 border border-[#2a2e39] backdrop-blur-md shadow-2xl select-none">
                 {/* Curseur */}
                 <button
@@ -3555,8 +3914,10 @@ export function BacktestWorkspace() {
                   ▼
                 </button>
               </div>
+              )}
 
-              {/* 4️⃣ BAS-DROITE : Mini barre de Replay (toujours visible, pas de toggle) */}
+              {/* 4️⃣ BAS-DROITE : Mini barre de Replay (masquée si Dock Tri & Zones déployé) */}
+              {!(modeAnnotation && !dockAnnotationMobileReduit) && (
               <div className="absolute bottom-2.5 right-2.5 z-[110] flex items-center gap-1 p-1 rounded-2xl bg-[#1e222d]/90 border border-[#2a2e39] backdrop-blur-md shadow-2xl select-none">
                 {/* Découpe Replay — positionner le début du replay sur une bougie */}
                 <button
@@ -3569,50 +3930,7 @@ export function BacktestWorkspace() {
                   ✂️
                 </button>
 
-                {/* 🎯 Outil Sondeur de Setup */}
-                <button
-                  onClick={() => setOutilActif(outilActif === 'setup-probe' ? null : 'setup-probe')}
-                  className={`w-7 h-7 flex items-center justify-center rounded-xl text-xs transition-colors ${
-                    outilActif === 'setup-probe' ? 'bg-pink-600 text-white shadow' : 'text-white/70 hover:bg-white/10 hover:text-white'
-                  }`}
-                  title="Sonder Setup Wyckoff / Liquidation 🎯"
-                >
-                  🎯
-                </button>
-
-                {/* 🔍 Outil Diagnostic Setup (SMC & Sandbox) */}
-                <button
-                  onClick={() => setOutilActif(outilActif === 'inspect-setup' ? null : 'inspect-setup')}
-                  className={`w-7 h-7 flex items-center justify-center rounded-xl text-xs transition-colors ${
-                    outilActif === 'inspect-setup' ? 'bg-cyan-600 text-white shadow ring-2 ring-cyan-400/50' : 'text-white/70 hover:bg-white/10 hover:text-white'
-                  }`}
-                  title="Diagnostic Setup (SMC & Sandbox) 🔍 — Affiche et inspecte les S/R analysés, les scores et la sélection"
-                >
-                  🔍
-                </button>
-
-                {/* 🧪 Outil Banque de Setups */}
-                <button
-                  onClick={() => useLaboratoireStore.getState().ouvrirBanque()}
-                  className="w-7 h-7 flex items-center justify-center rounded-xl text-xs text-white/70 hover:bg-white/10 hover:text-white transition-colors"
-                  title="Banque de Setups & Rétro-Ingénierie 🧪"
-                >
-                  🧪
-                </button>
-
                 <div className="w-px h-3.5 bg-white/15" />
-
-                {/* Retour au début dans le passé */}
-                <button
-                  onClick={() => {
-                    setEstEnLecture(false);
-                    revenirDebut();
-                  }}
-                  className="w-7 h-7 flex items-center justify-center rounded-xl text-xs text-white/70 hover:bg-white/10 hover:text-white transition-colors"
-                  title="Repartir au début dans le passé (⏮)"
-                >
-                  ⏮
-                </button>
 
                 {/* Bougie précédente */}
                 <button
@@ -3646,6 +3964,62 @@ export function BacktestWorkspace() {
                   ⏩
                 </button>
 
+                <div className="w-px h-3.5 bg-white/15" />
+
+                {/* Trade / signal précédent */}
+                <button
+                  type="button"
+                  onClick={() => naviguerVersTradeFile('precedent')}
+                  disabled={sourceNavigationEffective === 'DB_MANUEL' && synchroTradesEnCours}
+                  className="w-7 h-7 flex items-center justify-center rounded-xl text-xs text-white/80 hover:bg-white/10 hover:text-white transition-colors disabled:opacity-40"
+                  title={
+                    scriptNavigationActif
+                      ? `Précédent : ${scriptNavigationActif.nom} (${pointsNavigationIndicateur.length})`
+                      : 'Trade DB précédent'
+                  }
+                >
+                  ◀
+                </button>
+
+                {/* Sélecteur de source compact (DB ou indicateur attaché) */}
+                <select
+                  value={sourceNavigationEffective}
+                  onChange={(e) => setSourceNavigationTrade(e.target.value)}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onTouchStart={(e) => e.stopPropagation()}
+                  aria-label="Source de navigation des trades"
+                  title={
+                    scriptNavigationActif
+                      ? `${scriptNavigationActif.nom} (${pointsNavigationIndicateur.length} point(s))`
+                      : 'Choisir la source à parcourir (trades DB ou indicateur attaché)'
+                  }
+                  className="h-7 px-1.5 rounded-xl bg-white/10 border border-white/15 text-white text-[10px] font-semibold max-w-[110px] sm:max-w-[145px] truncate cursor-pointer outline-none"
+                >
+                  <option value="DB_MANUEL" className="bg-[#1e222d] text-white">
+                    📚 Mes trades (DB)
+                  </option>
+                  {indicateursAttaches.map((script) => (
+                    <option key={script.id} value={script.id} className="bg-[#1e222d] text-white">
+                      📈 {script.nom}
+                    </option>
+                  ))}
+                </select>
+
+                {/* Trade / signal suivant */}
+                <button
+                  type="button"
+                  onClick={() => naviguerVersTradeFile('suivant')}
+                  disabled={sourceNavigationEffective === 'DB_MANUEL' && synchroTradesEnCours}
+                  className="w-7 h-7 flex items-center justify-center rounded-xl text-xs text-white/80 hover:bg-white/10 hover:text-white transition-colors disabled:opacity-40"
+                  title={
+                    scriptNavigationActif
+                      ? `Suivant : ${scriptNavigationActif.nom} (${pointsNavigationIndicateur.length})`
+                      : 'Trade DB suivant'
+                  }
+                >
+                  ▶
+                </button>
+
                 {/* Compteur bougie discret */}
                 {donneesCompletes.length > 0 && (
                   <span className="text-white/40 text-[10px] font-mono px-1 hidden sm:inline">
@@ -3653,6 +4027,7 @@ export function BacktestWorkspace() {
                   </span>
                 )}
               </div>
+              )}
             </>
           )}
           {erreur && (
@@ -3963,6 +4338,115 @@ export function BacktestWorkspace() {
               setModalIndicateursOuvert(true);
             }}
           />
+
+          {/* ── 📱 DOCK BAS TACTILE AU POUCE : Tri & Zones (Mobile & Plein Écran) ── */}
+          {modeAnnotation && (estMobile || estPleinEcran) && (
+            dockAnnotationMobileReduit ? (
+              <button
+                type="button"
+                onClick={() => setDockAnnotationMobileReduit(false)}
+                className="fixed sm:absolute left-2.5 bottom-16 z-[120] px-3 h-9 rounded-full bg-amber-500 text-slate-950 font-extrabold text-xs shadow-2xl border border-amber-200 flex items-center gap-1.5"
+                title="Réouvrir la palette Zones & Tri"
+              >
+                <span>🏷️</span>
+                <span>Tri & Zones ({annotationsManuelles.length}z)</span>
+                <span>▴</span>
+              </button>
+            ) : (
+              <div
+                className={`${
+                  estPleinEcran ? 'fixed' : 'relative'
+                } bottom-0 left-0 right-0 z-[120] bg-[#131722]/96 backdrop-blur-md border-t border-amber-500/40 px-2 pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] space-y-1.5 shadow-2xl flex-shrink-0`}
+              >
+                {/* Ligne 1 : Palette défilante au pouce des 6 outils anatomiques + bouton Réduire */}
+                <div className="flex items-center gap-1.5">
+                  <div className="flex-1 flex items-center gap-1.5 overflow-x-auto scrollbar-none py-0.5">
+                    {Object.values(CONFIG_ANNOTATIONS_MANUELLES).map((cfg) => {
+                      const actif = outilActif === cfg.outilId;
+                      return (
+                        <button
+                          key={cfg.outilId}
+                          type="button"
+                          onClick={() => setOutilActif(actif ? null : (cfg.outilId as OutilAnnotationId))}
+                          className={`min-h-[36px] px-2.5 rounded-xl font-bold text-[11px] border transition-all flex items-center gap-1 whitespace-nowrap shrink-0 active:scale-95 ${
+                            actif
+                              ? 'bg-amber-500 text-slate-950 border-amber-200 shadow-md'
+                              : 'bg-[#1e222d] text-[#e2e8f0] border-[#2a2e39]'
+                          }`}
+                        >
+                          <span className="text-sm leading-none">{cfg.icone}</span>
+                          <span>{cfg.labelCourt}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDockAnnotationMobileReduit(true)}
+                    className="w-9 min-h-[36px] flex items-center justify-center rounded-xl bg-[#1e222d] border border-[#2a2e39] text-slate-300 font-bold shrink-0"
+                    title="Réduire pour accéder aux contrôles Replay"
+                  >
+                    ▾
+                  </button>
+                </div>
+
+                {/* Ligne 2 : Boutons de classification rapide 1-tap au pouce */}
+                {tradeActifPourAnnotation ? (
+                  <div className="grid grid-cols-4 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleEnregistrerAnnotationsTrade(true, 'retenu_autoroute')}
+                      disabled={sauvegardeAnnotationEnCours}
+                      className="min-h-[38px] px-1 rounded-xl bg-emerald-600 active:bg-emerald-500 text-white font-bold text-[11px] disabled:opacity-50 flex items-center justify-center gap-1 shadow-sm"
+                    >
+                      <span>✅</span>
+                      <span className="truncate">Autoroute</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleEnregistrerAnnotationsTrade(true, 'cas_limite_piege')}
+                      disabled={sauvegardeAnnotationEnCours}
+                      className="min-h-[38px] px-1 rounded-xl bg-amber-500 active:bg-amber-400 text-slate-950 font-bold text-[11px] disabled:opacity-50 flex items-center justify-center gap-1 shadow-sm"
+                    >
+                      <span>⚠️</span>
+                      <span className="truncate">Limite</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleEnregistrerAnnotationsTrade(true, 'exclu_hors_setup')}
+                      disabled={sauvegardeAnnotationEnCours}
+                      className="min-h-[38px] px-1 rounded-xl bg-rose-700 active:bg-rose-600 text-white font-bold text-[11px] disabled:opacity-50 flex items-center justify-center gap-1 shadow-sm"
+                    >
+                      <span>🚫</span>
+                      <span className="truncate">Exclure</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleEnregistrerAnnotationsTrade(false)}
+                      disabled={sauvegardeAnnotationEnCours}
+                      className="min-h-[38px] px-1 rounded-xl bg-[#1e222d] border border-[#334155] text-slate-100 font-bold text-[11px] disabled:opacity-50 flex items-center justify-center gap-1"
+                    >
+                      <span>{sauvegardeAnnotationEnCours ? '⏳' : '💾'}</span>
+                      <span className="truncate">Sauver</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-amber-200/85 truncate">
+                      Mode libre — marque tes zones ou ouvre la liste
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setTiroirMobileFileOuvert(true)}
+                      className="px-3 min-h-[34px] rounded-xl bg-amber-500 text-slate-950 font-bold text-[11px] shrink-0"
+                    >
+                      📋 File ({fileTradesAnnotation.length})
+                    </button>
+                  </div>
+                )}
+              </div>
+            )
+          )}
         </div>
 
         {/* ─── PANEL DROIT / MODAL MOBILE : Affiché uniquement hors mode plein écran ─── */}
@@ -4040,6 +4524,299 @@ export function BacktestWorkspace() {
 
       {/* 📊 Modal Banque de Setups & Synthèse Statistique */}
       <ModalBanqueSetups />
+
+      {/* ── 📱 Bottom-Sheet 1 : File des trades, filtres, Sync DB & Export JSON ── */}
+      {tiroirMobileFileOuvert && (
+        <div
+          className="fixed inset-0 z-[260] bg-black/70 flex flex-col justify-end"
+          onClick={() => setTiroirMobileFileOuvert(false)}
+        >
+          <div
+            className="bg-[#131722] border-t border-amber-500/40 rounded-t-2xl max-h-[80vh] flex flex-col text-slate-100 shadow-2xl pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Poignée visuelle + en-tête */}
+            <div className="flex items-center justify-between px-4 pt-3 pb-2 border-b border-[#2a2e39]">
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-sm text-amber-300">📋 File de Tri & Zones</span>
+                <span className="text-[11px] font-mono text-slate-400">
+                  {statsTri.traitesOuAnnotes}/{tradesBacktestables.length}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setTiroirMobileFileOuvert(false)}
+                className="w-8 h-8 rounded-full bg-[#1e222d] text-slate-300 font-bold"
+              >
+                ✕
+              </button>
+            </div>
+
+            {/* Puces de filtre tactiles */}
+            <div className="flex items-center gap-1.5 px-3 py-2 overflow-x-auto scrollbar-none border-b border-[#2a2e39]">
+              {[
+                { id: 'a_trier', label: `⏳ À trier (${statsTri.aTrier})` },
+                { id: 'wins_a_trier', label: `🏆 WIN (${statsTri.winsATrier})` },
+                { id: 'retenu_autoroute', label: `✅ Retenus (${statsTri.retenus})` },
+                { id: 'cas_limite_piege', label: `⚠️ Limites (${statsTri.casLimites})` },
+                { id: 'exclu_hors_setup', label: `🚫 Exclus (${statsTri.exclus})` },
+                { id: 'tous', label: `Tous (${tradesBacktestables.length})` },
+              ].map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setFiltreFileAnnotation(f.id as any)}
+                  className={`min-h-[34px] px-3 rounded-full text-[11px] font-bold whitespace-nowrap shrink-0 border ${
+                    filtreFileAnnotation === f.id
+                      ? 'bg-amber-500 text-slate-950 border-amber-300'
+                      : 'bg-[#1e222d] text-slate-200 border-[#2a2e39]'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Actions rapides Sync / Export */}
+            <div className="grid grid-cols-2 gap-2 px-3 py-2 border-b border-[#2a2e39]">
+              <button
+                type="button"
+                onClick={() => handleSynchroniserTradesAnnotation(false)}
+                disabled={synchroTradesEnCours}
+                className="min-h-[38px] rounded-xl bg-[#1e222d] border border-[#2a2e39] text-slate-200 text-xs font-bold disabled:opacity-50"
+              >
+                {synchroTradesEnCours ? '⏳ Sync...' : '🔄 Sync Supabase'}
+              </button>
+              <button
+                type="button"
+                onClick={handleExporterAnnotationsJson}
+                disabled={statsTri.traitesOuAnnotes === 0}
+                className="min-h-[38px] rounded-xl bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 text-xs font-bold disabled:opacity-40"
+              >
+                📥 Export JSON ({statsTri.traitesOuAnnotes})
+              </button>
+            </div>
+
+            {/* Liste tactile scrollable des trades */}
+            <div className="overflow-y-auto px-3 py-2 space-y-1.5 max-h-[52vh]">
+              {fileTradesAnnotation.length === 0 ? (
+                <div className="py-8 text-center text-xs text-slate-400">
+                  Aucun trade dans ce filtre.
+                </div>
+              ) : (
+                fileTradesAnnotation.map((t) => {
+                  const cls = extraireClassificationDuTrade(t);
+                  const lbl = LABELS_STATUT_TRI[cls.statutTri];
+                  const ctx = extraireContexteReplay(t);
+                  const dateTxt = ctx?.timestamp
+                    ? new Date(ctx.timestamp * 1000).toISOString().slice(0, 10)
+                    : '—';
+                  const nbZones = extraireAnnotationsDuTrade(t).length;
+                  const estActif = tradeActifPourAnnotation?.id === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={async () => {
+                        setTiroirMobileFileOuvert(false);
+                        await chargerTradePourAnnotation(t);
+                      }}
+                      className={`w-full px-3 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 ${
+                        estActif
+                          ? 'bg-amber-500/15 border-amber-400'
+                          : 'bg-[#1e222d] border-[#2a2e39] active:bg-[#2a2e39]'
+                      }`}
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 font-bold text-xs">
+                          <span>{lbl.icone}</span>
+                          <span className="text-white">{ctx?.pair || t.pair}</span>
+                          <span className={t.direction === 'long' ? 'text-emerald-400' : 'text-rose-400'}>
+                            {t.direction.toUpperCase()}
+                          </span>
+                          <span className="text-[10px] font-mono text-slate-400">
+                            {ctx?.timeframe || 'H1'}
+                          </span>
+                        </div>
+                        <div className="text-[10px] text-slate-400 font-mono mt-0.5">
+                          {dateTxt} {cls.qualiteSetup ? `· ${cls.qualiteSetup}` : ''} {cls.noteTri ? `· ${cls.noteTri}` : ''}
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                            t.result === 'win'
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : t.result === 'loss'
+                                ? 'bg-rose-500/20 text-rose-300'
+                                : 'bg-slate-700 text-slate-200'
+                          }`}
+                        >
+                          {t.result || 'N/A'}
+                        </span>
+                        <span className="text-[10px] font-mono text-amber-300">
+                          {nbZones}z
+                        </span>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── 📱 Bottom-Sheet 2 : Qualité, Note de tri & Liste détaillée des zones ── */}
+      {tiroirMobileNoteTriOuvert && (
+        <div
+          className="fixed inset-0 z-[260] bg-black/70 flex flex-col justify-end"
+          onClick={() => setTiroirMobileNoteTriOuvert(false)}
+        >
+          <div
+            className="bg-[#131722] border-t border-amber-500/40 rounded-t-2xl max-h-[82vh] flex flex-col text-slate-100 shadow-2xl pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between px-4 pt-3 pb-2 border-b border-[#2a2e39]">
+              <span className="font-bold text-sm text-amber-300">
+                📝 Détails & Zones ({annotationsManuelles.length})
+              </span>
+              <button
+                type="button"
+                onClick={() => setTiroirMobileNoteTriOuvert(false)}
+                className="w-8 h-8 rounded-full bg-[#1e222d] text-slate-300 font-bold"
+              >
+                ✕
+              </button>
+            </div>
+
+            <div className="overflow-y-auto px-4 py-3 space-y-3">
+              {/* Qualité du setup */}
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-bold text-slate-300">Qualité du setup</span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {[
+                    { id: 'A+', label: '⭐ A+ Réf.' },
+                    { id: 'standard', label: 'Standard' },
+                    { id: 'piege_perdant', label: '🪤 Piège' },
+                  ].map((q) => (
+                    <button
+                      key={q.id}
+                      type="button"
+                      onClick={() => setQualiteSetupCourante(qualiteSetupCourante === q.id ? '' : (q.id as QualiteSetupTri))}
+                      className={`min-h-[38px] rounded-xl border text-xs font-bold ${
+                        qualiteSetupCourante === q.id
+                          ? 'bg-amber-500 text-slate-950 border-amber-300'
+                          : 'bg-[#1e222d] text-slate-200 border-[#2a2e39]'
+                      }`}
+                    >
+                      {q.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Note de tri globale */}
+              <div className="space-y-1.5">
+                <span className="text-[11px] font-bold text-slate-300">Note de tri</span>
+                <input
+                  type="text"
+                  value={noteTriCourante}
+                  onChange={(e) => setNoteTriCourante(e.target.value)}
+                  placeholder="Ex: sprint mou, beau cas d'école H4->H1..."
+                  className="w-full min-h-[40px] bg-[#1e222d] text-slate-100 placeholder-slate-500 border border-[#334155] rounded-xl px-3 text-xs outline-none focus:border-amber-400"
+                />
+              </div>
+
+              {/* Liste des zones posées sur le graphique */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] font-bold text-slate-300">
+                    Zones posées ({annotationsManuelles.length})
+                  </span>
+                  {annotationsManuelles.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => viderAnnotationsManuelles()}
+                      className="text-[11px] text-rose-400 font-semibold"
+                    >
+                      Tout effacer
+                    </button>
+                  )}
+                </div>
+
+                {annotationsManuelles.length === 0 ? (
+                  <p className="text-[11px] text-slate-500 italic py-2">
+                    Aucune zone posée pour l'instant. Choisis un outil dans la barre du bas puis touche le graphique (2 taps ou glisser-relâcher).
+                  </p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {annotationsManuelles.map((a) => {
+                      const cfg = CONFIG_ANNOTATIONS_MANUELLES[a.type];
+                      return (
+                        <div
+                          key={a.id}
+                          className="p-2 rounded-xl bg-[#1e222d] border border-[#2a2e39] space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold flex items-center gap-1">
+                              <span>{cfg.icone}</span>
+                              <span>{cfg.labelCourt}</span>
+                              <span className="text-[10px] text-amber-300 font-mono">[{a.timeframe}]</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => supprimerAnnotationManuelle(a.id)}
+                              className="px-2 py-1 rounded bg-rose-900/60 text-rose-200 text-[10px] font-bold"
+                            >
+                              🗑️
+                            </button>
+                          </div>
+                          <input
+                            type="text"
+                            value={a.note || ''}
+                            onChange={(e) => modifierNoteAnnotationManuelle(a.id, e.target.value)}
+                            placeholder="Note sur cette zone..."
+                            className="w-full min-h-[34px] bg-[#131722] text-amber-100 placeholder-slate-500 border border-[#334155] rounded-lg px-2.5 text-[11px] outline-none focus:border-amber-400"
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Actions du trade actif */}
+              {tradeActifPourAnnotation && (
+                <div className="grid grid-cols-2 gap-2 pt-2 border-t border-[#2a2e39]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTradeEnCoursAnnotationId(null);
+                      chargerChampsTriLocaux(null);
+                      setTiroirMobileNoteTriOuvert(false);
+                    }}
+                    className="min-h-[40px] rounded-xl bg-[#1e222d] border border-[#334155] text-slate-300 text-xs font-bold"
+                  >
+                    Détacher le trade
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await handleEnregistrerAnnotationsTrade(false);
+                      setTiroirMobileNoteTriOuvert(false);
+                    }}
+                    disabled={sauvegardeAnnotationEnCours}
+                    className="min-h-[40px] rounded-xl bg-emerald-600 text-white text-xs font-bold disabled:opacity-50"
+                  >
+                    💾 Sauver & Fermer
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

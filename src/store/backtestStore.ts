@@ -244,6 +244,10 @@ interface BacktestState {
   tradeEnCoursAnnotationId: string | null;
   setAnnotationsManuelles: (liste: AnnotationManuelleTrade[]) => void;
   ajouterAnnotationManuelle: (annotation: AnnotationManuelleTrade) => void;
+  modifierAnnotationManuelle: (
+    id: string,
+    modifications: Partial<Pick<AnnotationManuelleTrade, 'tempsDebut' | 'tempsFin' | 'prixBas' | 'prixHaut' | 'note'>>
+  ) => void;
   modifierNoteAnnotationManuelle: (id: string, note: string) => void;
   supprimerAnnotationManuelle: (id: string) => void;
   viderAnnotationsManuelles: () => void;
@@ -297,6 +301,33 @@ export const useBacktestStore = create<BacktestState>()(
     set((state) => ({
       annotationsManuelles: [...state.annotationsManuelles, annotation],
       annotationSelectionneeId: annotation.id,
+    })),
+  // Met à jour la géométrie ou la note d'une annotation (ex: glisser-déposer d'un coin au doigt)
+  // Normalise automatiquement prixBas <= prixHaut et tempsDebut <= tempsFin si les coins sont croisés
+  // Exemple : modifierAnnotationManuelle('annot-123', { prixHaut: 1.089, tempsFin: 1708940000 })
+  modifierAnnotationManuelle: (id, modifications) =>
+    set((state) => ({
+      annotationsManuelles: state.annotationsManuelles.map((a) => {
+        if (a.id !== id) return a;
+        const tempsA = modifications.tempsDebut ?? a.tempsDebut;
+        const tempsB = modifications.tempsFin ?? a.tempsFin;
+        const prixA = modifications.prixBas ?? a.prixBas;
+        const prixB = modifications.prixHaut ?? a.prixHaut;
+        const noteFinale =
+          modifications.note === undefined
+            ? a.note
+            : modifications.note.trim().length > 0
+              ? modifications.note
+              : undefined;
+        return {
+          ...a,
+          tempsDebut: Math.min(tempsA, tempsB),
+          tempsFin: Math.max(tempsA, tempsB),
+          prixBas: Math.min(prixA, prixB),
+          prixHaut: Math.max(prixA, prixB),
+          note: noteFinale,
+        };
+      }),
     })),
   // Met à jour la note descriptive d'un marqueur posé sur le graphique
   // Exemple : modifierNoteAnnotationManuelle('annot-123', 'FVG H4 nettoyée')

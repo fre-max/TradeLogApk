@@ -734,9 +734,9 @@ export function TradeTable() {
                           navigate('/backtest')
                         }}
                         title="Trier et annoter les zones de ce trade pour le robot"
-                        className="px-2.5 py-1.5 bg-amber-500/20 border border-amber-500/40 text-amber-300 rounded-lg text-xs font-bold hover:bg-amber-500 hover:text-slate-950 transition-all"
+                        className="min-h-[36px] px-3 py-1.5 bg-amber-500/20 border border-amber-500/40 text-amber-300 rounded-lg text-xs font-bold hover:bg-amber-500 hover:text-slate-950 transition-all flex items-center gap-1"
                       >
-                        🏷️
+                        🏷️ Trier
                       </button>
                       <button
                         onClick={(e) => {

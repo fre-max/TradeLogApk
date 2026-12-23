@@ -327,8 +327,21 @@ export const BacktestChart = React.forwardRef<
   const annotationsManuelles = useBacktestStore((s) => s.annotationsManuelles);
   const annotationSelectionneeId = useBacktestStore((s) => s.annotationSelectionneeId);
   const ajouterAnnotationManuelle = useBacktestStore((s) => s.ajouterAnnotationManuelle);
+  const modifierAnnotationManuelle = useBacktestStore((s) => s.modifierAnnotationManuelle);
   const supprimerAnnotationManuelle = useBacktestStore((s) => s.supprimerAnnotationManuelle);
   const setAnnotationSelectionneeId = useBacktestStore((s) => s.setAnnotationSelectionneeId);
+  const annotationSelectionnee = useMemo(
+    () => annotationsManuelles.find((a) => a.id === annotationSelectionneeId) || null,
+    [annotationsManuelles, annotationSelectionneeId]
+  );
+  // État interne du drag tactile sur une poignée d'annotation sélectionnée
+  const dragAnnotRef = useRef<{
+    id: string;
+    poignee: 'hg' | 'bd' | 'niveau';
+    tempsFixe: number;
+    prixFixe: number;
+    pointerId: number;
+  } | null>(null);
 
   // 📅 Annonces économiques collées à la barre de temps (style TradingView, 100 % hors-ligne 2000–2026)
   const [afficherAnnoncesEco, setAfficherAnnoncesEco] = useState<boolean>(true);
@@ -588,6 +601,35 @@ export const BacktestChart = React.forwardRef<
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const managerRef = useRef<DrawingManager | null>(null);
+  // Référence vers redessinerOverlay (déclaré plus bas) pour éviter une dépendance avant initialisation
+  const redessinerOverlayRef = useRef<() => void>(() => {});
+
+  // Recadre proprement le graphique (horizontal + auto-scale vertical) sur un index cible
+  // Exemple : appliquerCadrageSurIndex(indexCourant) centre la dernière bougie visible
+  const appliquerCadrageSurIndex = useCallback((indexCible: number, nbBougiesContexte?: number) => {
+    const chart = chartRef.current;
+    if (!chart) return;
+
+    const largeur = chartContainerRef.current?.clientWidth || 1024;
+    const estEcranEtroit = largeur < 640;
+    const contexte = nbBougiesContexte ?? (estEcranEtroit ? 45 : 75);
+    const margeDroite = estEcranEtroit ? 8 : 14;
+
+    // Borne la cible sur l'index réellement chargé pour ne jamais cadrer sur une zone vide
+    const maxIndex = Math.max(0, stateRef.current.indexCourant);
+    const cible = Math.max(0, Math.min(indexCible, maxIndex));
+
+    // Réactive l'auto-scale vertical afin d'éviter un écran vide si le prix a changé de plage
+    chart.priceScale('right').applyOptions({ autoScale: true });
+    chart.timeScale().setVisibleLogicalRange({
+      from: Math.max(0, cible - contexte),
+      to: cible + margeDroite,
+    });
+
+    requestAnimationFrame(() => {
+      redessinerOverlayRef.current();
+    });
+  }, []);
 
   // Expose les méthodes de capture et de cadrage au composant parent (BacktestWorkspace)
   useImperativeHandle(ref, () => ({
@@ -602,16 +644,9 @@ export const BacktestChart = React.forwardRef<
     },
 
     // Cadre spécifiquement la vue sur un index cible (ex: bougie d'entrée du trade)
-    // avec un recul passé pour voir le contexte d'analyse et une marge à droite pour le futur
-    cadrerSurIndex: (indexCible: number, nbBougiesContexte = 60) => {
-      const chart = chartRef.current;
-      if (!chart) return;
-      const from = Math.max(0, indexCible - nbBougiesContexte);
-      const to = indexCible + 15; // Marge droite pour que la bougie d'entrée soit bien visible
-      chart.timeScale().setVisibleLogicalRange({ from, to });
-      requestAnimationFrame(() => {
-        redessinerOverlay();
-      });
+    // avec un recul passé adapté à la largeur d'écran et auto-scale vertical réactivé
+    cadrerSurIndex: (indexCible: number, nbBougiesContexte?: number) => {
+      appliquerCadrageSurIndex(indexCible, nbBougiesContexte);
     },
 
     // Capture standardisée pour le dataset d'apprentissage IA
@@ -1245,6 +1280,21 @@ export const BacktestChart = React.forwardRef<
             ctx.setLineDash([4, 3]);
             ctx.strokeRect(xGauche - 3, yTop - 3, largeur + 6, hauteur + 6);
             ctx.setLineDash([]);
+
+            // Poignées tactiles rondes aux deux coins opposés pour réajuster au doigt
+            const coins = [
+              { x: xGauche, y: yTop },
+              { x: xGauche + largeur, y: yTop + hauteur },
+            ];
+            for (const coin of coins) {
+              ctx.beginPath();
+              ctx.arc(coin.x, coin.y, 7.5, 0, Math.PI * 2);
+              ctx.fillStyle = '#ffffff';
+              ctx.fill();
+              ctx.lineWidth = 2.5;
+              ctx.strokeStyle = cfgAnnot.couleurBordure;
+              ctx.stroke();
+            }
           }
 
           // Étiquette compacte au-dessus du coin supérieur gauche (+ note courte si renseignée)
@@ -1271,12 +1321,22 @@ export const BacktestChart = React.forwardRef<
           ctx.stroke();
           ctx.setLineDash([]);
 
+          if (estSelectionnee) {
+            ctx.beginPath();
+            ctx.arc(x1, yNiveau, 13, 0, Math.PI * 2);
+            ctx.strokeStyle = cfgAnnot.couleurBordure;
+            ctx.lineWidth = 1.5;
+            ctx.setLineDash([3, 3]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+          }
+
           ctx.beginPath();
-          ctx.arc(x1, yNiveau, estSelectionnee ? 7.5 : 5.5, 0, Math.PI * 2);
-          ctx.fillStyle = cfgAnnot.couleurBordure;
+          ctx.arc(x1, yNiveau, estSelectionnee ? 8.5 : 5.5, 0, Math.PI * 2);
+          ctx.fillStyle = estSelectionnee ? '#ffffff' : cfgAnnot.couleurBordure;
           ctx.fill();
-          ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = estSelectionnee ? cfgAnnot.couleurBordure : '#ffffff';
+          ctx.lineWidth = estSelectionnee ? 2.5 : 1.5;
           ctx.stroke();
 
           const extraitNote = annot.note?.trim() ? ` — ${annot.note.trim().slice(0, 24)}` : '';
@@ -1337,10 +1397,49 @@ export const BacktestChart = React.forwardRef<
       }
     }
 
-    // 3️⃣ Prévisualisation outil en cours de tracé
+    // 3️⃣ Prévisualisation outil en cours de tracé + Loupe de prix tactile au-dessus du doigt
     const config = currentTool ? CONFIG_OUTILS[currentTool] : null;
     const ancres = ancresEnCoursRef.current;
     const souris = sourisPixelRef.current;
+    const typeAnnotEnCours = outilIdVersTypeAnnotation(currentTool);
+
+    if (config && souris && typeAnnotEnCours) {
+      const cfgAnnotPreview = CONFIG_ANNOTATIONS_MANUELLES[typeAnnotEnCours];
+      const prixCur = series.coordinateToPrice(souris.y);
+      ctx.save();
+      // Croix fine de visée pour bien voir la bougie même quand le doigt est posé
+      ctx.strokeStyle = cfgAnnotPreview.couleurBordure;
+      ctx.lineWidth = 1;
+      ctx.globalAlpha = 0.45;
+      ctx.setLineDash([3, 3]);
+      ctx.beginPath();
+      ctx.moveTo(souris.x, 0);
+      ctx.lineTo(souris.x, canvas.height);
+      ctx.moveTo(0, souris.y);
+      ctx.lineTo(canvas.width, souris.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Bulle de prix décalée de 48px au-dessus du doigt (lisible sur smartphone)
+      if (prixCur !== null && Number.isFinite(prixCur)) {
+        const labelLoupe = `${cfgAnnotPreview.icone} ${prixCur.toFixed(5)}`;
+        ctx.font = 'bold 11px Inter, system-ui, sans-serif';
+        const wLoupe = ctx.measureText(labelLoupe).width + 14;
+        const xLoupe = Math.max(6, Math.min(canvas.width - wLoupe - 6, souris.x - wLoupe / 2));
+        const yLoupe = Math.max(8, souris.y - 48);
+        ctx.globalAlpha = 0.95;
+        ctx.fillStyle = '#0f172a';
+        ctx.strokeStyle = cfgAnnotPreview.couleurBordure;
+        ctx.lineWidth = 1.5;
+        ctx.fillRect(xLoupe, yLoupe, wLoupe, 22);
+        ctx.strokeRect(xLoupe, yLoupe, wLoupe, 22);
+        ctx.fillStyle = '#f8fafc';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(labelLoupe, xLoupe + 7, yLoupe + 11);
+      }
+      ctx.restore();
+    }
 
     if (config && ancres.length > 0 && souris) {
       const couleur = config.couleurPreview;
@@ -1388,6 +1487,7 @@ export const BacktestChart = React.forwardRef<
   // Coalesce les demandes de redessin du canvas overlay dans une seule frame (max 60 FPS)
   // Exemple : planifierRedessinOverlay();
   const planifierRedessinOverlay = useCallback(() => {
+    redessinerOverlayRef.current = redessinerOverlay;
     if (rafOverlayRef.current !== null) return;
     rafOverlayRef.current = requestAnimationFrame(() => {
       rafOverlayRef.current = null;
@@ -2083,29 +2183,37 @@ export const BacktestChart = React.forwardRef<
       seriesRef.current.setData(donneesVisibles);
     }
 
+    // Mémorise l'index précédent AVANT mise à jour pour détecter un vrai saut Replay (◀ / ▶)
+    const prevIdxAvant = prevIndexCourantRef.current;
     prevDonneesRef.current = donneesCompletes;
     prevIndexCourantRef.current = indexCourant;
 
     if (chartRef.current && timeScale) {
       const actifActuel = useBacktestStore.getState().actif;
       const estPremierChargementActif = dernierActifRef.current !== actifActuel;
+      const decalage = donneesCompletes.length - prevDonneesLengthRef.current;
+      const estSautIndex =
+        (prevIdxAvant >= 0 && Math.abs(indexCourant - prevIdxAvant) > 2) ||
+        (!memeReferenceDonnees && decalage <= 0);
 
       if (estPremierChargementActif) {
         dernierActifRef.current = actifActuel;
+        chartRef.current.priceScale('right').applyOptions({ autoScale: true });
         timeScale.scrollToPosition(15, false);
       } else if (estEnLecture) {
         timeScale.scrollToPosition(15, false);
-      } else if (rangeVisuellePrecedente) {
+      } else if (rangeVisuellePrecedente && decalage > 0) {
         // En cas d'injection de données plus anciennes (défilement infini vers le passé)
         // La longueur du tableau augmente. Nous décalons le scroll logique pour conserver
         // les mêmes bougies affichées à l'écran sans aucun sursaut visuel.
-        const decalage = donneesCompletes.length - prevDonneesLengthRef.current;
-        if (decalage > 0) {
-          timeScale.setVisibleLogicalRange({
-            from: rangeVisuellePrecedente.from + decalage,
-            to: rangeVisuellePrecedente.to + decalage,
-          });
-        }
+        timeScale.setVisibleLogicalRange({
+          from: rangeVisuellePrecedente.from + decalage,
+          to: rangeVisuellePrecedente.to + decalage,
+        });
+      } else if (estSautIndex) {
+        // Saut direct vers un autre trade / découpe Replay : recadrage immédiat et synchrone
+        // après setData pour éviter de tomber sur une zone vide ou une ancienne échelle de prix.
+        appliquerCadrageSurIndex(indexCourant);
       }
     }
 
@@ -2113,7 +2221,7 @@ export const BacktestChart = React.forwardRef<
 
     // Rafraîchir l'overlay dans la même frame coalescée après le rendu de la série
     planifierRedessinOverlay();
-  }, [donneesCompletes, indexCourant, estEnLecture, planifierRedessinOverlay]);
+  }, [donneesCompletes, indexCourant, estEnLecture, appliquerCadrageSurIndex, planifierRedessinOverlay]);
 
   // Désactive temporairement le défilement et le zoom du graphique de Lightweight Charts
   // pendant qu'une poignée de position custom est en train d'être déplacée (dragAction actif).
@@ -2327,6 +2435,136 @@ export const BacktestChart = React.forwardRef<
       const price = series.coordinateToPrice(py);
       if (time === null || price === null) return null;
       return { time, price, px, py };
+    };
+
+    // Finalise l'annotation si toutes les ancres sont prêtes (partagé entre 2-Taps et Glisser-Relâcher mobile)
+    const finaliserTracéOutil = (ancresFinales: typeof ancresEnCoursRef.current) => {
+      if (estOutilPositionLocal(activeTool)) {
+        const direction = activeTool === 'pos-long' ? 'long' as const : 'short' as const;
+        const minPB = getMinutesParBougie(timeframe);
+        const defBougies = 12;
+        const heuresEstim = Number(((defBougies * minPB) / 60).toFixed(2));
+        const nouvellePosition: PositionCanvas = {
+          id: 'active-position',
+          direction,
+          prixEntree: ancresFinales[0].price,
+          prixSL: ancresFinales[1].price,
+          prixTP: ancresFinales[2].price,
+          indexEntree: stateRef.current.indexCourant,
+          dureeEstimeeLargeur: 30,
+          dureeEstimeeBougies: defBougies,
+          dureeEstimeeHeures: heuresEstim,
+          selected: false,
+        };
+        setPositionsCanvas((prev) => [...prev.filter((p) => p.id !== 'active-position'), nouvellePosition]);
+
+        const scriptsRes: any[] = stateRef.current.resultatsScriptsActifs || [];
+        const smcItem = scriptsRes.find((r: any) => r.script.id === 'script-luxalgo-smc' || r.resultat.typeSpecial === 'luxalgo-smc');
+        const swingsItem = scriptsRes.find((r: any) => r.script.id === 'script-protected-swings' || r.resultat.typeSpecial === 'protected-swings');
+        const uvpItem = scriptsRes.find((r: any) => r.script.id === 'script-unmitigated-profile' || r.resultat.typeSpecial === 'unmitigated-profile');
+        const zzItem = scriptsRes.find((r: any) => r.script.id === 'script-zigzag-smc' || r.resultat.typeSpecial === 'zigzag');
+
+        const snapshotPS = swingsItem?.resultat.donnees
+          ? capturerSnapshotProtectedSwings(swingsItem.resultat.donnees as any, stateRef.current.indexCourant)
+          : undefined;
+        const snapshotUVP = uvpItem?.resultat.donnees
+          ? capturerSnapshotUVP(uvpItem.resultat.donnees as any, nouvellePosition.prixEntree)
+          : undefined;
+        const snapshotZZ = zzItem?.resultat.donnees
+          ? capturerSnapshotZigZag(zzItem.resultat.donnees as any, nouvellePosition.prixEntree, stateRef.current.indexCourant)
+          : undefined;
+        const snapshotSMC = smcItem?.resultat.donnees
+          ? capturerSnapshotSMC(smcItem.resultat.donnees as any, nouvellePosition.prixEntree)
+          : undefined;
+
+        ouvrirPosition(
+          direction,
+          nouvellePosition.prixEntree,
+          nouvellePosition.prixSL,
+          nouvellePosition.prixTP,
+          heuresEstim,
+          defBougies,
+          30,
+          snapshotPS,
+          snapshotUVP,
+          snapshotZZ,
+          snapshotSMC
+        );
+        setPositionSelectionneeId('active-position');
+      } else if (outilIdVersTypeAnnotation(activeTool) !== null) {
+        const typeAnnot = outilIdVersTypeAnnotation(activeTool)!;
+        const cfgAnnot = CONFIG_ANNOTATIONS_MANUELLES[typeAnnot];
+        const t0 = normaliserTempsAnnotationEnSecondes(ancresFinales[0].time);
+        const t1 = normaliserTempsAnnotationEnSecondes(ancresFinales[ancresFinales.length - 1].time);
+        const p0 = ancresFinales[0].price;
+        const p1 = ancresFinales[ancresFinales.length - 1].price;
+
+        const nouvelleAnnotation: AnnotationManuelleTrade = {
+          id: `annot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          type: typeAnnot,
+          forme: cfgAnnot.forme,
+          timeframe,
+          tempsDebut: Math.min(t0, t1),
+          tempsFin: Math.max(t0, t1),
+          prixBas: Math.min(p0, p1),
+          prixHaut: Math.max(p0, p1),
+          creeLe: new Date().toISOString(),
+        };
+        ajouterAnnotationManuelle(nouvelleAnnotation);
+        useUIStore.getState().addToast(
+          `${cfgAnnot.icone} ${cfgAnnot.labelCourt} marqué (${timeframe})`,
+          'success'
+        );
+      } else {
+        const ancresLibrairie = ancresFinales.map((a) => ({ time: a.time, price: a.price }));
+        const idUnique = `${activeTool}-${Date.now()}`;
+        let optionsExtra: any = {};
+        if (activeTool === 'text-annotation') {
+          const texteSaisi = window.prompt("Entrez le texte à afficher sur le graphique :", "Mon Annotation");
+          if (!texteSaisi || !texteSaisi.trim()) {
+            ancresEnCoursRef.current = [];
+            setEtapeActuelle(0);
+            return;
+          }
+          optionsExtra.text = texteSaisi.trim();
+        }
+        const dessin = getToolRegistry().createDrawing(activeTool, idUnique, ancresLibrairie, {}, optionsExtra);
+        if (dessin) manager.addDrawing(dessin);
+      }
+
+      ancresEnCoursRef.current = [];
+      setEtapeActuelle(0);
+      sourisPixelRef.current = null;
+      redessinerOverlay();
+
+      if (onDrawingComplete) {
+        onDrawingComplete();
+      }
+    };
+
+    const estOutilPositionLocal = (outil: string | null) => outil === 'pos-long' || outil === 'pos-short';
+
+    // Double mode tactile pour les zones rectangulaires :
+    // si le doigt a glissé >= 20px depuis le 1er coin, on ferme directement la boîte au relâchement !
+    const gererRelachement = (event: PointerEvent) => {
+      const typeAnnot = outilIdVersTypeAnnotation(activeTool);
+      if (!typeAnnot) return;
+      const cfgAnnot = CONFIG_ANNOTATIONS_MANUELLES[typeAnnot];
+      if (cfgAnnot.forme !== 'rectangle') return;
+      if (ancresEnCoursRef.current.length !== 1) return;
+
+      const ancre0 = ancresEnCoursRef.current[0];
+      const rect = conteneur.getBoundingClientRect();
+      const px = event.clientX - rect.left;
+      const py = event.clientY - rect.top;
+      const distanceGlissement = Math.hypot(px - ancre0.px, py - ancre0.py);
+
+      // En dessous de 20px, on considère un simple tap et on attend le 2e tap tranquillement
+      if (distanceGlissement < 20) return;
+
+      const ancreFin = eventToAncre(event);
+      if (!ancreFin) return;
+      finaliserTracéOutil([ancre0, ancreFin]);
     };
 
     const gererMouvement = (event: PointerEvent) => {
@@ -2609,157 +2847,18 @@ export const BacktestChart = React.forwardRef<
       setEtapeActuelle(nouvelleEtape);
 
       if (nouvelleEtape >= config.ancres) {
-        const ancresFinales = ancresEnCoursRef.current;
-
-        if (estOutil) {
-          // ─ Outil position custom ─
-          const direction = activeTool === 'pos-long' ? 'long' as const : 'short' as const;
-          const minPB = getMinutesParBougie(timeframe);
-          const defBougies = 12; // Valeur par défaut
-          const heuresEstim = Number(((defBougies * minPB) / 60).toFixed(2));
-
-          const nouvellePosition: PositionCanvas = {
-            id: 'active-position', // ID unique pour la position active
-            direction,
-            prixEntree: ancresFinales[0].price,
-            prixSL: ancresFinales[1].price,
-            prixTP: ancresFinales[2].price,
-            indexEntree: stateRef.current.indexCourant,
-            dureeEstimeeLargeur: 30, // Largeur par défaut
-            dureeEstimeeBougies: defBougies,
-            dureeEstimeeHeures: heuresEstim,
-            selected: false,
-          };
-
-          // Ajouter localement et dans le store Zustand
-          setPositionsCanvas((prev) => [...prev.filter((p) => p.id !== 'active-position'), nouvellePosition]);
-
-          // Récupération des données télémétriques depuis les résultats des scripts actifs
-          const scriptsRes: any[] = stateRef.current.resultatsScriptsActifs || [];
-          const smcItem = scriptsRes.find((r: any) => r.script.id === 'script-luxalgo-smc' || r.resultat.typeSpecial === 'luxalgo-smc');
-          const swingsItem = scriptsRes.find((r: any) => r.script.id === 'script-protected-swings' || r.resultat.typeSpecial === 'protected-swings');
-          const uvpItem = scriptsRes.find((r: any) => r.script.id === 'script-unmitigated-profile' || r.resultat.typeSpecial === 'unmitigated-profile');
-          const zzItem = scriptsRes.find((r: any) => r.script.id === 'script-zigzag-smc' || r.resultat.typeSpecial === 'zigzag');
-
-          // 🛡️ Télémétrie : Capture automatique de l'état de l'indicateur Protected Swings
-          const snapshotPS = swingsItem?.resultat.donnees
-            ? capturerSnapshotProtectedSwings(swingsItem.resultat.donnees as any, stateRef.current.indexCourant)
-            : undefined;
-
-          // 📊 Télémétrie : Capture automatique de l'état du profil de volume non mitigué (UVP)
-          const snapshotUVP = uvpItem?.resultat.donnees
-            ? capturerSnapshotUVP(uvpItem.resultat.donnees as any, nouvellePosition.prixEntree)
-            : undefined;
-
-          // 📐 Télémétrie : Capture automatique de la structure de marché ZigZag
-          const snapshotZZ = zzItem?.resultat.donnees
-            ? capturerSnapshotZigZag(
-                zzItem.resultat.donnees as any,
-                nouvellePosition.prixEntree,
-                stateRef.current.indexCourant
-              )
-            : undefined;
-
-          // 💎 Télémétrie : Capture automatique de l'état technique LuxAlgo SMC
-          const snapshotSMC = smcItem?.resultat.donnees
-            ? capturerSnapshotSMC(
-                smcItem.resultat.donnees as any,
-                nouvellePosition.prixEntree
-              )
-            : undefined;
-
-          ouvrirPosition(
-            direction,
-            nouvellePosition.prixEntree,
-            nouvellePosition.prixSL,
-            nouvellePosition.prixTP,
-            heuresEstim,
-            defBougies,
-            30,
-            snapshotPS,
-            snapshotUVP,
-            snapshotZZ,
-            snapshotSMC
-          );
-          // Sélectionner immédiatement pour pouvoir manipuler les poignées
-          setPositionSelectionneeId('active-position');
-        } else if (outilIdVersTypeAnnotation(activeTool) !== null) {
-          // ─ Outil d'annotation vérité terrain (Overmitigation, Ligne Départ, Purge/BOS, Aimant TP) ─
-          const typeAnnot = outilIdVersTypeAnnotation(activeTool)!;
-          const cfgAnnot = CONFIG_ANNOTATIONS_MANUELLES[typeAnnot];
-          const t0 = normaliserTempsAnnotationEnSecondes(ancresFinales[0].time);
-          const t1 = normaliserTempsAnnotationEnSecondes(
-            ancresFinales[ancresFinales.length - 1].time
-          );
-          const p0 = ancresFinales[0].price;
-          const p1 = ancresFinales[ancresFinales.length - 1].price;
-
-          const nouvelleAnnotation: AnnotationManuelleTrade = {
-            id: `annot-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            type: typeAnnot,
-            forme: cfgAnnot.forme,
-            timeframe,
-            tempsDebut: Math.min(t0, t1),
-            tempsFin: Math.max(t0, t1),
-            prixBas: Math.min(p0, p1),
-            prixHaut: Math.max(p0, p1),
-            creeLe: new Date().toISOString(),
-          };
-          ajouterAnnotationManuelle(nouvelleAnnotation);
-          useUIStore.getState().addToast(
-            `${cfgAnnot.icone} ${cfgAnnot.labelCourt} marqué (${timeframe})`,
-            'success'
-          );
-        } else {
-          // ─ Outil bibliothèque ─
-          const ancresLibrairie = ancresFinales.map((a) => ({ time: a.time, price: a.price }));
-          const idUnique = `${activeTool}-${Date.now()}`;
-          
-          let optionsExtra: any = {};
-          if (activeTool === 'text-annotation') {
-            const texteSaisi = window.prompt("Entrez le texte à afficher sur le graphique :", "Mon Annotation");
-            if (!texteSaisi || !texteSaisi.trim()) {
-              ancresEnCoursRef.current = [];
-              setEtapeActuelle(0);
-              return;
-            }
-            optionsExtra.text = texteSaisi.trim();
-          }
-
-          const dessin = getToolRegistry().createDrawing(activeTool, idUnique, ancresLibrairie, {}, optionsExtra);
-          if (dessin) manager.addDrawing(dessin);
-        }
-
-        ancresEnCoursRef.current = [];
-        setEtapeActuelle(0);
-        sourisPixelRef.current = null;
-        redessinerOverlay();
-
-        // Réinitialise l'outil actif vers le curseur après une utilisation unique
-        if (onDrawingComplete) {
-          onDrawingComplete();
-        }
-      }
-    };
-
-    // Gestion du clic en mode curseur (sélection positions custom)
-    const gererClicCurseur = (event: PointerEvent) => {
-      if (activeTool === null) {
-        const rect = conteneur.getBoundingClientRect();
-        const px = event.clientX - rect.left;
-        const py = event.clientY - rect.top;
-        const idClique = detecterClicPositionCanvas(px, py);
-        setPositionSelectionneeId(idClique);
-        if (idClique) setIdDessinSelectionne(null);
+        finaliserTracéOutil(ancresEnCoursRef.current);
       }
     };
 
     conteneur.addEventListener('pointerdown', gererClic, true);
     conteneur.addEventListener('pointermove', gererMouvement, true);
+    conteneur.addEventListener('pointerup', gererRelachement, true);
 
     return () => {
       conteneur.removeEventListener('pointerdown', gererClic, true);
       conteneur.removeEventListener('pointermove', gererMouvement, true);
+      conteneur.removeEventListener('pointerup', gererRelachement, true);
       conteneur.style.cursor = '';
       conteneur.style.touchAction = '';
       ancresEnCoursRef.current = [];
@@ -2768,16 +2867,106 @@ export const BacktestChart = React.forwardRef<
     };
   }, [activeTool, detecterClicPositionCanvas, redessinerOverlay, onDrawingComplete]);
 
-  // Gestion du clic en mode curseur (null) pour sélectionner les positions canvas ou un setup SMC
+  // Gestion du clic & du glissement tactile des poignées d'annotations en mode curseur (null)
   useEffect(() => {
     if (activeTool !== null) return;
     const conteneur = chartContainerRef.current;
     if (!conteneur) return;
 
+    const coordonnéeVersTempsEtPrix = (px: number, py: number) => {
+      const chart = chartRef.current;
+      const series = seriesRef.current;
+      if (!chart || !series) return null;
+
+      let time = chart.timeScale().coordinateToTime(px);
+      if (time === null) {
+        const logical = chart.timeScale().coordinateToLogical(px);
+        if (logical !== null) {
+          const targetIndex = Math.round(logical);
+          const completes = stateRef.current.donneesCompletes;
+          if (targetIndex >= 0 && targetIndex < completes.length) {
+            time = completes[targetIndex].time as Time;
+          }
+        }
+      }
+      const price = series.coordinateToPrice(py);
+      if (time === null || price === null) return null;
+      return {
+        temps: normaliserTempsAnnotationEnSecondes(time),
+        prix: price,
+      };
+    };
+
     const gererClicCurseur = (event: PointerEvent) => {
       const rect = conteneur.getBoundingClientRect();
       const px = event.clientX - rect.left;
       const py = event.clientY - rect.top;
+      const chart = chartRef.current;
+      const series = seriesRef.current;
+
+      // 1️⃣ Si une annotation est déjà sélectionnée, vérifie si le doigt attrape une poignée de réajustement (rayon 24px)
+      const idDejaSel = stateRef.current.annotationSelectionneeId;
+      if (chart && series && idDejaSel) {
+        const annotSel = (stateRef.current.annotationsManuelles || []).find((a) => a.id === idDejaSel);
+        if (annotSel) {
+          const data = stateRef.current.donneesCompletes || [];
+          const idxCur = stateRef.current.indexCourant;
+          const x1 = convertirTempsAnnotationEnPixelX(annotSel.tempsDebut, chart, data, idxCur);
+          const x2 = convertirTempsAnnotationEnPixelX(annotSel.tempsFin, chart, data, idxCur);
+          const yH = series.priceToCoordinate(annotSel.prixHaut);
+          const yB = series.priceToCoordinate(annotSel.prixBas);
+
+          if (x1 !== null && yH !== null && yB !== null) {
+            const rayonPoignee = 24;
+            if (annotSel.forme === 'point_niveau') {
+              const yNiv = (yH + yB) * 0.5;
+              if (Math.hypot(px - x1, py - yNiv) <= rayonPoignee) {
+                dragAnnotRef.current = {
+                  id: annotSel.id,
+                  poignee: 'niveau',
+                  tempsFixe: annotSel.tempsDebut,
+                  prixFixe: annotSel.prixHaut,
+                  pointerId: event.pointerId,
+                };
+                conteneur.style.touchAction = 'none';
+                event.stopPropagation();
+                return;
+              }
+            } else {
+              const xG = Math.min(x1, x2 ?? x1);
+              const xD = Math.max(xG + 10, Math.max(x1, x2 ?? x1));
+              const yT = Math.min(yH, yB);
+              const yBot = Math.max(yT + 8, Math.max(yH, yB));
+
+              if (Math.hypot(px - xG, py - yT) <= rayonPoignee) {
+                dragAnnotRef.current = {
+                  id: annotSel.id,
+                  poignee: 'hg',
+                  tempsFixe: annotSel.tempsFin,
+                  prixFixe: annotSel.prixBas,
+                  pointerId: event.pointerId,
+                };
+                conteneur.style.touchAction = 'none';
+                event.stopPropagation();
+                return;
+              }
+              if (Math.hypot(px - xD, py - yBot) <= rayonPoignee) {
+                dragAnnotRef.current = {
+                  id: annotSel.id,
+                  poignee: 'bd',
+                  tempsFixe: annotSel.tempsDebut,
+                  prixFixe: annotSel.prixHaut,
+                  pointerId: event.pointerId,
+                };
+                conteneur.style.touchAction = 'none';
+                event.stopPropagation();
+                return;
+              }
+            }
+          }
+        }
+      }
+
       const idClique = detecterClicPositionCanvas(px, py);
       setPositionSelectionneeId(idClique);
       if (idClique) {
@@ -2786,9 +2975,7 @@ export const BacktestChart = React.forwardRef<
         return;
       }
 
-      // Hit-test sur les annotations vérité terrain posées sur le graphique
-      const chart = chartRef.current;
-      const series = seriesRef.current;
+      // 2️⃣ Hit-test élargi (20px) pour sélectionner confortablement une annotation au doigt
       if (chart && series) {
         const annots = stateRef.current.annotationsManuelles || [];
         const data = stateRef.current.donneesCompletes || [];
@@ -2806,16 +2993,16 @@ export const BacktestChart = React.forwardRef<
           if (a.forme === 'point_niveau') {
             const yNiv = (yH + yB) * 0.5;
             const distPoint = Math.hypot(px - x1, py - yNiv);
-            const surLigne = px >= x1 - 8 && px <= x1 + 175 && Math.abs(py - yNiv) <= 10;
-            if (distPoint <= 16 || surLigne) {
+            const surLigne = px >= x1 - 16 && px <= x1 + 185 && Math.abs(py - yNiv) <= 20;
+            if (distPoint <= 24 || surLigne) {
               annotTrouvee = a.id;
               break;
             }
           } else {
-            const xG = Math.min(x1, x2 ?? x1) - 6;
-            const xD = Math.max(Math.max(x1, x2 ?? x1), xG + 14) + 6;
-            const yT = Math.min(yH, yB) - 6;
-            const yBot = Math.max(yH, yB) + 6;
+            const xG = Math.min(x1, x2 ?? x1) - 12;
+            const xD = Math.max(Math.max(x1, x2 ?? x1), xG + 20) + 12;
+            const yT = Math.min(yH, yB) - 12;
+            const yBot = Math.max(yH, yB) + 12;
             if (px >= xG && px <= xD && py >= yT && py <= yBot) {
               annotTrouvee = a.id;
               break;
@@ -2830,7 +3017,7 @@ export const BacktestChart = React.forwardRef<
         }
       }
 
-      // Clic direct sur un setup SMC sur le graphique en mode curseur normal
+      // 3️⃣ Clic direct sur un setup SMC sur le graphique en mode curseur normal
       if (!chart) return;
       const logical = chart.timeScale().coordinateToLogical(px);
       if (logical === null) return;
@@ -2853,9 +3040,53 @@ export const BacktestChart = React.forwardRef<
       }
     };
 
-    conteneur.addEventListener('pointerdown', gererClicCurseur);
-    return () => conteneur.removeEventListener('pointerdown', gererClicCurseur);
-  }, [activeTool, detecterClicPositionCanvas]);
+    const gererDeplacementPoignee = (event: PointerEvent) => {
+      const drag = dragAnnotRef.current;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      event.stopPropagation();
+      event.preventDefault();
+
+      const rect = conteneur.getBoundingClientRect();
+      const pos = coordonnéeVersTempsEtPrix(event.clientX - rect.left, event.clientY - rect.top);
+      if (!pos) return;
+
+      if (drag.poignee === 'niveau') {
+        modifierAnnotationManuelle(drag.id, {
+          tempsDebut: pos.temps,
+          tempsFin: pos.temps,
+          prixBas: pos.prix,
+          prixHaut: pos.prix,
+        });
+      } else {
+        modifierAnnotationManuelle(drag.id, {
+          tempsDebut: drag.tempsFixe,
+          tempsFin: pos.temps,
+          prixBas: drag.prixFixe,
+          prixHaut: pos.prix,
+        });
+      }
+    };
+
+    const terminerDeplacementPoignee = (event: PointerEvent) => {
+      const drag = dragAnnotRef.current;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      dragAnnotRef.current = null;
+      conteneur.style.touchAction = '';
+    };
+
+    conteneur.addEventListener('pointerdown', gererClicCurseur, true);
+    conteneur.addEventListener('pointermove', gererDeplacementPoignee, true);
+    conteneur.addEventListener('pointerup', terminerDeplacementPoignee, true);
+    conteneur.addEventListener('pointercancel', terminerDeplacementPoignee, true);
+    return () => {
+      conteneur.removeEventListener('pointerdown', gererClicCurseur, true);
+      conteneur.removeEventListener('pointermove', gererDeplacementPoignee, true);
+      conteneur.removeEventListener('pointerup', terminerDeplacementPoignee, true);
+      conteneur.removeEventListener('pointercancel', terminerDeplacementPoignee, true);
+      conteneur.style.touchAction = '';
+      dragAnnotRef.current = null;
+    };
+  }, [activeTool, detecterClicPositionCanvas, modifierAnnotationManuelle]);
 
   const config = activeTool ? CONFIG_OUTILS[activeTool] : null;
   const messageInstruction = config
@@ -2867,29 +3098,45 @@ export const BacktestChart = React.forwardRef<
 
   return (
     <div className="relative w-full h-full flex-1 min-h-0 flex flex-col">
-      {/* Barre de statut */}
-      <div className={`flex items-center gap-3 px-4 py-2 text-[11px] border-b flex-shrink-0 transition-colors
+      {/* Barre de statut compacte et tactile */}
+      <div className={`flex items-center gap-2 px-2.5 sm:px-4 py-1.5 text-[11px] border-b flex-shrink-0 transition-colors
         ${theme === 'dark' ? 'bg-[#1e222d] border-[#2a2e39] text-[#787b86]' : 'bg-[#f0f3fa] border-[#e0e3eb] text-[#434651]'}`}
       >
         {messageInstruction ? (
-          <>
+          <div className="flex items-center gap-1.5 min-w-0">
             <span className="font-bold text-[#2962ff] font-mono shrink-0">{progresseAncres}</span>
-            <span className={`font-medium ${estOutil && activeTool === 'pos-long' ? 'text-[#26a69a]' : estOutil ? 'text-[#ef5350]' : 'text-[#d1d4dc]'}`}>
+            <span className={`font-medium truncate ${estOutil && activeTool === 'pos-long' ? 'text-[#26a69a]' : estOutil ? 'text-[#ef5350]' : theme === 'dark' ? 'text-[#d1d4dc]' : 'text-[#131722]'}`}>
               {messageInstruction}
             </span>
-          </>
+          </div>
         ) : (
-          <>
-            <span className="opacity-50">↖</span>
-            <span>
+          <div className="flex items-center gap-1.5 min-w-0">
+            <span className="opacity-50 shrink-0">↖</span>
+            <span className="truncate">
               {activeTool === null
-                ? 'Mode Sélection — Touchez/cliquez un dessin pour le modifier · Del pour supprimer'
-                : 'Outil sélectionné — cliquez sur le graphique pour commencer'
-              }
+                ? 'Mode Sélection — Touchez une zone pour ajuster / modifier'
+                : 'Outil sélectionné — touchez le graphique'}
             </span>
-          </>
+          </div>
         )}
-        <div className="ml-auto flex items-center gap-2 shrink-0">
+        <div className="ml-auto flex items-center gap-1.5 shrink-0">
+          {activeTool && (
+            <button
+              type="button"
+              onClick={() => {
+                ancresEnCoursRef.current = [];
+                setEtapeActuelle(0);
+                sourisPixelRef.current = null;
+                redessinerOverlay();
+                if (onDrawingComplete) onDrawingComplete();
+              }}
+              className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-600/20 hover:bg-rose-600/35 text-rose-400 border border-rose-500/40 cursor-pointer flex items-center gap-1"
+              title="Annuler le tracé en cours"
+            >
+              <span>✕</span>
+              <span className="hidden sm:inline">Annuler</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setAfficherSessionsLondresNY((v) => !v)}
@@ -2903,7 +3150,7 @@ export const BacktestChart = React.forwardRef<
             title="Afficher ou masquer les zones d'ouverture Londres (02h–05h EST) et New York (07h–11h EST)"
           >
             <span>🕒</span>
-            <span>Londres / NY</span>
+            <span className="hidden sm:inline">Londres / NY</span>
           </button>
           <button
             type="button"
@@ -2918,15 +3165,48 @@ export const BacktestChart = React.forwardRef<
             title="Afficher ou masquer les pastilles d'annonces économiques sur la barre de temps (style TradingView)"
           >
             <span>📅</span>
-            <span>Annonces</span>
+            <span className="hidden sm:inline">Annonces</span>
           </button>
-          {activeTool && (
-            <span className="text-[10px] opacity-50">
-              <kbd className={`px-1 rounded text-[9px] ${theme === 'dark' ? 'bg-[#2a2e39]' : 'bg-[#e0e3eb]'}`}>Esc</kbd> pour annuler
-            </span>
-          )}
         </div>
       </div>
+
+      {/* Barre flottante contextuelle tactile dès qu'une annotation est sélectionnée */}
+      {annotationSelectionnee && (
+        <div className="flex items-center gap-1.5 px-2.5 py-1.5 bg-[#0f172a]/95 border-b border-amber-500/40 text-xs text-slate-100 flex-shrink-0">
+          <span className="font-bold whitespace-nowrap shrink-0 flex items-center gap-1">
+            <span>{CONFIG_ANNOTATIONS_MANUELLES[annotationSelectionnee.type].icone}</span>
+            <span className="hidden sm:inline">
+              {CONFIG_ANNOTATIONS_MANUELLES[annotationSelectionnee.type].labelCourt}
+            </span>
+            <span className="text-[10px] text-amber-300 font-mono">
+              [{annotationSelectionnee.timeframe}]
+            </span>
+          </span>
+          <input
+            type="text"
+            value={annotationSelectionnee.note || ''}
+            onChange={(e) => modifierAnnotationManuelle(annotationSelectionnee.id, { note: e.target.value })}
+            placeholder="Note sur cette zone..."
+            className="flex-1 min-w-0 bg-[#1e222d] text-amber-100 placeholder-slate-500 border border-[#334155] rounded px-2 py-1 text-[11px] outline-none focus:border-amber-400"
+          />
+          <button
+            type="button"
+            onClick={() => supprimerAnnotationManuelle(annotationSelectionnee.id)}
+            className="px-2 py-1 rounded bg-rose-700/90 hover:bg-rose-600 text-white text-[11px] font-bold shrink-0 cursor-pointer"
+            title="Supprimer cette zone (utile sur mobile sans touche Del)"
+          >
+            🗑️ <span className="hidden sm:inline">Supprimer</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setAnnotationSelectionneeId(null)}
+            className="w-7 h-7 flex items-center justify-center rounded bg-[#1e222d] hover:bg-[#334155] text-slate-300 shrink-0 cursor-pointer"
+            title="Désélectionner"
+          >
+            ✕
+          </button>
+        </div>
+      )}
 
       <div className="relative flex-1 min-h-0 overflow-hidden">
         <div ref={chartContainerRef} className="w-full h-full" />

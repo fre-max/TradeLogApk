@@ -11,6 +11,10 @@ import { exporterTradesPourMT5Json } from '@/lib/exportMt5Json'
 import type { Session } from '@supabase/supabase-js'
 import { useOfflineSyncManager } from '@/hooks/useOfflineSyncManager'
 import { DatabaseDiagnosticModal } from '@/components/settings/DatabaseDiagnosticModal'
+import {
+  enregistrerCleApiGeminiLocale,
+  lireCleApiGeminiLocale,
+} from '@/lib/statsAiHelper'
 
 export default function Settings() {
   const navigate = useNavigate()
@@ -19,6 +23,7 @@ export default function Settings() {
   const { pin, setPin } = usePinStore()
   const [session, setSession] = useState<Session | null>(null)
   const [newPin, setNewPin] = useState('')
+  const [geminiApiKey, setGeminiApiKey] = useState(() => lireCleApiGeminiLocale())
   const [syncEnCours, setSyncEnCours] = useState(false)
   const [isDiagnosticOpen, setIsDiagnosticOpen] = useState(false)
 
@@ -508,6 +513,55 @@ export default function Settings() {
               </p>
             </div>
 
+          </div>
+        </Section>
+
+        {/* Section Assistant Stats IA (clé Gemini locale optionnelle) */}
+        <Section title="🤖 Assistant Stats IA (Gemini)">
+          <div className="space-y-3">
+            <p className="text-txt3 text-[12px] leading-relaxed">
+              Optionnel : renseigne ta clé API Gemini personnelle pour interroger l'onglet{' '}
+              <span className="text-txt font-medium">🤖 Assistant IA</span> directement depuis ton appareil sans redéployer l'Edge Function Supabase. Elle reste stockée uniquement en local.
+            </p>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="password"
+                value={geminiApiKey}
+                onChange={(e) => setGeminiApiKey(e.target.value)}
+                placeholder="AIza..."
+                className="flex-1 px-3 py-2 bg-bg border border-border rounded-lg text-[13px] text-txt outline-none focus:border-accent"
+              />
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    enregistrerCleApiGeminiLocale(geminiApiKey)
+                    addToast(
+                      geminiApiKey.trim()
+                        ? 'Clé API Gemini enregistrée (mode direct activé).'
+                        : 'Clé locale supprimée (bascule sur Supabase Edge).',
+                      'success'
+                    )
+                  }}
+                  className="px-4 py-2 bg-accent text-white rounded-lg text-[13px] font-medium hover:bg-accent/90 transition-colors cursor-pointer"
+                >
+                  Enregistrer
+                </button>
+                {geminiApiKey.trim().length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setGeminiApiKey('')
+                      enregistrerCleApiGeminiLocale('')
+                      addToast('Clé API Gemini locale supprimée.', 'info')
+                    }}
+                    className="px-3 py-2 bg-loss/10 text-loss border border-loss/30 rounded-lg text-[13px] font-medium hover:bg-loss/20 transition-colors cursor-pointer"
+                  >
+                    Retirer
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
         </Section>
 

@@ -7,11 +7,16 @@ import { useCatalog } from '@/hooks/useCatalog'
 import type { TradeWithSteps, ReasonCatalogItem } from '@/types'
 import { Skeleton, SkeletonLine } from '@/components/ui/Skeleton'
 import { cn } from '@/lib/utils'
+import { useFilterStore } from '@/store'
+import { OngletHeuresEtJours } from '@/components/stats/OngletHeuresEtJours'
+import { OngletAssistantStatsIA } from '@/components/stats/OngletAssistantStatsIA'
 
 // ─── Onglets de breakdown ─────────────────────────────────
 const BREAKDOWN_TABS = [
   { key: 'paire', label: 'Par Paire' },
   { key: 'session', label: 'Par Session' },
+  { key: 'heures', label: '🕒 Heures & Jours' },
+  { key: 'assistant_ia', label: '🤖 Assistant IA' },
   { key: 'setup', label: 'Par Setup' },
   { key: 'emotion', label: 'Par Émotion' },
   { key: 'reasons', label: '📊 Efficience Raisons (Catalogue)' },
@@ -39,17 +44,33 @@ export default function Stats() {
   const { globales, parPaire, parSession, parSetup, parEmotion, isLoading } = useTradeStats()
   const { data: trades = [], isLoading: tradesLoading } = useTrades()
   const { data: catalogItems = [], isLoading: catalogLoading } = useCatalog()
+  const filterStrategyId = useFilterStore((state) => state.filterStrategyId)
   const [activeTab, setActiveTab] = useState<BreakdownKey>('paire')
+  const [questionIaEnAttente, setQuestionIaEnAttente] = useState<string | null>(null)
+
+  // Applique le même filtre de stratégie que useTradeStats pour rester cohérent partout
+  const tradesFiltres = useMemo(
+    () => (filterStrategyId ? trades.filter((t) => t.strategy_id === filterStrategyId) : trades),
+    [trades, filterStrategyId]
+  )
 
   // Sélectionner les données du breakdown actif
-  const breakdownData: Record<Exclude<BreakdownKey, 'reasons' | 'insights'>, StatsGroupe[]> = {
+  const breakdownData: Record<
+    Exclude<BreakdownKey, 'reasons' | 'insights' | 'heures' | 'assistant_ia'>,
+    StatsGroupe[]
+  > = {
     paire: parPaire,
     session: parSession,
     setup: parSetup,
     emotion: parEmotion,
   }
-  const donneesActives = activeTab !== 'reasons' && activeTab !== 'insights'
-    ? (breakdownData as any)[activeTab] as StatsGroupe[]
+  const estOngletTableauClassique =
+    activeTab !== 'reasons' &&
+    activeTab !== 'insights' &&
+    activeTab !== 'heures' &&
+    activeTab !== 'assistant_ia'
+  const donneesActives = estOngletTableauClassique
+    ? (breakdownData[activeTab] as StatsGroupe[])
     : []
 
   // ─── Calculs locaux pour l'onglet d'Insights ──────────────────
@@ -393,8 +414,8 @@ export default function Stats() {
             ))}
           </div>
 
-          {/* Tableau de breakdown ou Écran d'analyse du Catalogue */}
-          {activeTab !== 'reasons' && activeTab !== 'insights' && (
+          {/* Tableau de breakdown ou Onglets spécialisés */}
+          {estOngletTableauClassique && (
             <div className="overflow-x-auto">
               <table className="w-full border-collapse min-w-[500px]">
                 <thead>
@@ -463,6 +484,25 @@ export default function Stats() {
                 </tbody>
               </table>
             </div>
+          )}
+
+          {activeTab === 'heures' && (
+            <OngletHeuresEtJours
+              trades={tradesFiltres}
+              onDemanderIA={(question) => {
+                setQuestionIaEnAttente(question)
+                setActiveTab('assistant_ia')
+              }}
+            />
+          )}
+
+          {activeTab === 'assistant_ia' && (
+            <OngletAssistantStatsIA
+              trades={tradesFiltres}
+              catalogItems={catalogItems}
+              questionInitiale={questionIaEnAttente}
+              onConsommerQuestionInitiale={() => setQuestionIaEnAttente(null)}
+            />
           )}
 
           {activeTab === 'reasons' && (
